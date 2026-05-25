@@ -134,8 +134,71 @@ function generateId(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
+interface FieldPreset {
+  id: string;
+  label: string;
+  icon: string;
+  field: Omit<FieldRow, 'id'>;
+}
+
+const FIELD_PRESETS: FieldPreset[] = [
+  {
+    id: 'priority',
+    label: 'Priority',
+    icon: 'priority_high',
+    field: { name: 'priority', type: 'select', required: false, options: 'Critical, High, Medium, Low', isLocked: false },
+  },
+  {
+    id: 'assignee',
+    label: 'Assignee',
+    icon: 'person',
+    field: { name: 'assignee', type: 'user', required: false, options: '', isLocked: false },
+  },
+  {
+    id: 'description',
+    label: 'Description',
+    icon: 'description',
+    field: { name: 'description', type: 'text', required: false, options: '', isLocked: false },
+  },
+  {
+    id: 'due_date',
+    label: 'Due Date',
+    icon: 'event',
+    field: { name: 'dueDate', type: 'date', required: false, options: '', isLocked: false },
+  },
+  {
+    id: 'progress',
+    label: 'Progress',
+    icon: 'percent',
+    field: { name: 'progress', type: 'number', required: false, options: '', isLocked: false },
+  },
+  {
+    id: 'tags',
+    label: 'Tags',
+    icon: 'label',
+    field: { name: 'tags', type: 'array', required: false, options: '', isLocked: false },
+  },
+];
+
+const DEFAULT_FIELDS_LS_KEY = 'nim.trackerCreator.defaultPresets';
+
+function loadDefaultPresets(): string[] {
+  try {
+    const raw = window.localStorage.getItem(DEFAULT_FIELDS_LS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDefaultPresets(presets: string[]): void {
+  try {
+    window.localStorage.setItem(DEFAULT_FIELDS_LS_KEY, JSON.stringify(presets));
+  } catch {}
+}
+
 function buildDefaultFields(): FieldRow[] {
-  return [
+  const base: FieldRow[] = [
     {
       id: generateId(),
       name: 'title',
@@ -153,6 +216,16 @@ function buildDefaultFields(): FieldRow[] {
       isLocked: false,
     },
   ];
+
+  const defaults = loadDefaultPresets();
+  for (const presetId of defaults) {
+    const preset = FIELD_PRESETS.find((p) => p.id === presetId);
+    if (preset) {
+      base.push({ id: generateId(), ...preset.field });
+    }
+  }
+
+  return base;
 }
 
 function parseOptions(raw: string): Array<{ value: string; label: string }> {
@@ -467,7 +540,19 @@ export function TrackerTypeCreator({
   }, []);
 
   const removeField = useCallback((id: string) => {
-    setFields((prev) => prev.filter((f) => f.id !== id));
+    setFields((prev) => {
+      const removed = prev.find((f) => f.id === id);
+      if (removed) {
+        const matchingPreset = FIELD_PRESETS.find((p) => p.field.name === removed.name);
+        if (matchingPreset) {
+          const current = loadDefaultPresets();
+          if (current.includes(matchingPreset.id)) {
+            saveDefaultPresets(current.filter((pid) => pid !== matchingPreset.id));
+          }
+        }
+      }
+      return prev.filter((f) => f.id !== id);
+    });
   }, []);
 
   const validateCreate = useCallback((): FormErrors => {
@@ -535,6 +620,16 @@ export function TrackerTypeCreator({
         .filter((f) => f.name.trim())
         .map(buildFieldDefinition);
 
+      const fieldNames = new Set(fieldDefs.map((f) => f.name));
+      const autoRoles: Partial<Record<string, string>> = {};
+      if (fieldNames.has('status')) autoRoles.workflowStatus = 'status';
+      if (fieldNames.has('priority')) autoRoles.priority = 'priority';
+      if (fieldNames.has('assignee')) autoRoles.assignee = 'assignee';
+      if (fieldNames.has('owner')) autoRoles.assignee = 'owner';
+      if (fieldNames.has('dueDate')) autoRoles.dueDate = 'dueDate';
+      if (fieldNames.has('progress')) autoRoles.progress = 'progress';
+      if (fieldNames.has('tags')) autoRoles.tags = 'tags';
+
       const model: TrackerDataModel = {
         type: typeId,
         displayName: displayName.trim(),
@@ -548,6 +643,7 @@ export function TrackerTypeCreator({
         idPrefix,
         idFormat: 'ulid',
         fields: fieldDefs,
+        ...(Object.keys(autoRoles).length > 0 ? { roles: autoRoles } : {}),
         ...(resolvedGroup ? { group: resolvedGroup } : {}),
       };
 
@@ -955,6 +1051,71 @@ export function TrackerTypeCreator({
                 </button>
               )}
             </div>
+
+            {/* Quick-add preset fields */}
+            {!isBuiltinEdit && (
+              <div className="mb-3">
+                <div className="flex items-center gap-1 mb-1.5">
+                  <span className="text-[10px] text-[var(--nim-text-faint)]">Quick add:</span>
+                  <div className="flex flex-wrap gap-1">
+                    {FIELD_PRESETS.map((preset) => {
+                      const alreadyAdded = fields.some((f) => f.name === preset.field.name);
+                      return (
+                        <button
+                          key={preset.id}
+                          disabled={alreadyAdded}
+                          onClick={() => {
+                            if (alreadyAdded) return;
+                            setFields((prev) => [...prev, { id: generateId(), ...preset.field }]);
+                          }}
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] rounded border transition-colors ${
+                            alreadyAdded
+                              ? 'border-transparent text-[var(--nim-text-disabled)] cursor-default line-through'
+                              : 'border-[var(--nim-border)] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] hover:bg-[var(--nim-bg-tertiary)] cursor-pointer'
+                          }`}
+                          title={alreadyAdded ? `${preset.label} already added` : `Add ${preset.label} field`}
+                        >
+                          <MaterialSymbol icon={preset.icon} size={11} />
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Default presets config (only in create mode) */}
+                {!isEditMode && (
+                  <details className="text-[10px]">
+                    <summary className="text-[var(--nim-text-faint)] cursor-pointer hover:text-[var(--nim-text-muted)]">
+                      Default fields for new tracker types
+                    </summary>
+                    <div className="flex flex-wrap gap-1 mt-1 pl-3">
+                      {FIELD_PRESETS.map((preset) => {
+                        const isDefault = loadDefaultPresets().includes(preset.id);
+                        return (
+                          <label key={preset.id} className="inline-flex items-center gap-1 text-[var(--nim-text-muted)] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={isDefault}
+                              onChange={(e) => {
+                                const current = loadDefaultPresets();
+                                const next = e.target.checked
+                                  ? [...current, preset.id]
+                                  : current.filter((id) => id !== preset.id);
+                                saveDefaultPresets(next);
+                              }}
+                              className="cursor-pointer"
+                            />
+                            {preset.label}
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[var(--nim-text-faint)] mt-1 pl-3">Checked fields will auto-add when creating any new tracker type.</p>
+                  </details>
+                )}
+              </div>
+            )}
 
             {/* Edit-mode warning banner (non-builtin only) */}
             {isEditMode && !isBuiltinEdit && (
