@@ -69,7 +69,11 @@ interface TrackerTableProps {
   onColumnConfigChange?: (config: import('./trackerColumns').TypeColumnConfig) => void;
   /** Callback when user starts dragging a row (for cross-type DnD) */
   onRowDragStart?: (e: React.DragEvent, item: TrackerRecord) => void;
+  /** Callback when user reorders rows by drag-and-drop within the table */
+  onItemReorder?: (fromIndex: number, toIndex: number) => void;
 }
+
+export const TRACKER_ITEM_REORDER_MIME = 'application/x-nimbalyst-tracker-item-reorder';
 
 /**
  * Get educational description for each tracker type
@@ -713,6 +717,7 @@ export function TrackerTable({
   columnConfig: externalColumnConfig,
   onColumnConfigChange,
   onRowDragStart,
+  onItemReorder,
 }: TrackerTableProps): JSX.Element {
   // Type filter: use prop filterType when hideTypeTabs is true, otherwise use internal state
   const [internalTypeFilter, setInternalTypeFilter] = useState<TrackerItemType | 'all'>('all');
@@ -792,6 +797,87 @@ export function TrackerTable({
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [showFilterMenu]);
+
+  // Inline editing state
+  const [editingCell, setEditingCell] = useState<{ itemId: string; field: 'status' | 'priority' | 'title' } | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
+  /** Whether an item's fields can be edited inline */
+  const isItemEditable = useCallback((item: TrackerRecord): boolean => {
+    // Native (by source or no module), frontmatter, import, and inline items are all editable
+    return item.source === 'native' || !item.system.documentPath || item.source === 'frontmatter' || item.source === 'import' || item.source === 'inline';
+  }, []);
+
+  // Multi-select state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const lastClickedIndexRef = useRef<number>(-1);
+  const tableRef = useRef<HTMLDivElement>(null);
+
+  // Keyboard focus state (which row has keyboard focus, independent of selection)
+  const [focusedIndex, setFocusedIndex] = useState<number>(-1);
+
+  // Context menu state
+  const [contextAnchor, setContextAnchor] = useState<DOMRect | null>(null);
+
+  // Reorder DnD state: index position where drop indicator should render
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const dragFromIndexRef = useRef<number>(-1);
+
+  // Floating context menu
+  const { refs: contextRefs, floatingStyles: contextFloatingStyles } = useFloating({
+    placement: 'right-start',
+    middleware: [offset(2), flip({ padding: 8 }), shift({ padding: 8 })],
+  });
+  useEffect(() => {
+    if (contextAnchor) {
+      contextRefs.setReference({ getBoundingClientRect: () => contextAnchor });
+    }
+  }, [contextAnchor, contextRefs]);
+
+  // Clear selection when items change significantly
+  useEffect(() => {
+    setSelectedIds(new Set());
+    lastClickedIndexRef.current = -1;
+  }, [activeTypeFilter]);
+
+  // Track sorted items in a ref so event handlers can access them
+  const sortedItemsRef = useRef<TrackerRecord[]>([]);
+
+  // Focus title input when editing starts
+  useEffect(() => {
+    if (editingCell?.field === 'title' && titleInputRef.current) {
+      titleInputRef.current.focus();
+      titleInputRef.current.select();
+    }
+  }, [editingCell]);
+
+  const handleFieldUpdate = useCallback(async (item: TrackerRecord, field: string, value: string) => {
+    const electronAPI = (window as any).electronAPI;
+    if (!electronAPI?.documentService) return;
+
+    try {
+      if ((item.source === 'frontmatter' || item.source === 'import' || item.source === 'inline') && item.system.documentPath) {
+        if (electronAPI.documentService.updateTrackerItemInFile) {
+          await electronAPI.documentService.updateTrackerItemInFile({
+            itemId: item.id,
+            updates: { [field]: value },
+          });
+        }
+      } else if (!item.system.documentPath || item.source === 'native') {
+        const tracker = globalRegistry.get(item.primaryType);
+        const syncMode = tracker?.sync?.mode || 'local';
+        await electronAPI.documentService.updateTrackerItem({
+          itemId: item.id,
+          updates: { [field]: value },
+          syncMode,
+        });
+      }
+    } catch (err) {
+      console.error('[TrackerTable] Failed to update item:', err);
+    }
+    setEditingCell(null);
+  }, []);
 
   // Reset filters when tracker type changes (different types have different fields/statuses)
   useEffect(() => {
@@ -890,8 +976,10 @@ export function TrackerTable({
       return true;
     });
 
-  // console.log('[TrackerTable] Render - items:', items.length, 'filtered:', filteredItems.length, 'typeFilter:', typeFilter);
-  const sortedItems = sortItems(filteredItems, currentSortBy, currentSortDirection);
+  const sortedItems = onItemReorder
+    ? filteredItems
+    : sortItems(filteredItems, currentSortBy, currentSortDirection);
+  sortedItemsRef.current = sortedItems;
 
   // Row interaction model -- shared with TrackerTableGrid via useTrackerRows.
   const rows = useTrackerRows({
@@ -1191,7 +1279,17 @@ export function TrackerTable({
       )}
 
       {/* List */}
-      <div ref={tableRef} tabIndex={0} className="tracker-table-container tracker-table flex-1 overflow-auto pb-1 outline-none">
+      <div
+        ref={tableRef}
+        tabIndex={0}
+        className="tracker-table-container tracker-table flex-1 overflow-auto pb-1 outline-none"
+        onDragLeave={(e) => {
+          if (!onItemReorder) return;
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            setDropIndex(null);
+          }
+        }}
+      >
         {sortedItems.length === 0 ? (
           <div>
             {loading ? (
@@ -1242,7 +1340,11 @@ export function TrackerTable({
             )}
           </div>
         ) : (
-          sortedItems.map((item, index) => {
+          <>
+          {dropIndex === 0 && onItemReorder && (
+            <div className="h-0.5 bg-[var(--nim-primary)] mx-3 pointer-events-none" />
+          )}
+          {sortedItems.map((item, index) => {
             const title = getRecordTitle(item);
             const status = getRecordStatus(item);
             const priority = getRecordPriority(item);
@@ -1250,11 +1352,54 @@ export function TrackerTable({
             const lastIndexed = item.system.lastIndexed ? new Date(item.system.lastIndexed) : new Date(0);
             const editable = isItemEditable(item);
 
+            const handleDragStart = (e: React.DragEvent) => {
+              if (onItemReorder) {
+                dragFromIndexRef.current = index;
+                e.dataTransfer.setData(TRACKER_ITEM_REORDER_MIME, JSON.stringify({ index }));
+                e.dataTransfer.effectAllowed = 'move';
+              }
+              if (onRowDragStart) {
+                onRowDragStart(e, item);
+              }
+            };
+
+            const handleDragOver = (e: React.DragEvent) => {
+              if (!onItemReorder) return;
+              if (!e.dataTransfer.types.includes(TRACKER_ITEM_REORDER_MIME)) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              const midY = rect.top + rect.height / 2;
+              const newDropIndex = e.clientY < midY ? index : index + 1;
+              setDropIndex(newDropIndex);
+            };
+
+            const handleDrop = (e: React.DragEvent) => {
+              if (!onItemReorder) return;
+              if (!e.dataTransfer.types.includes(TRACKER_ITEM_REORDER_MIME)) return;
+              e.preventDefault();
+              const raw = e.dataTransfer.getData(TRACKER_ITEM_REORDER_MIME);
+              if (!raw) return;
+              try {
+                const { index: fromIndex } = JSON.parse(raw) as { index: number };
+                const toIndex = dropIndex ?? index;
+                setDropIndex(null);
+                dragFromIndexRef.current = -1;
+                if (fromIndex !== toIndex) {
+                  onItemReorder(fromIndex, toIndex);
+                }
+              } catch {
+                setDropIndex(null);
+              }
+            };
+
             return (
+              <React.Fragment key={item.id || index}>
               <div
-                key={item.id || index}
-                draggable={!!onRowDragStart}
-                className={`tracker-table-row flex items-center gap-3 px-3 py-[7px] border-b border-[var(--nim-border)] cursor-pointer transition-colors duration-100 hover:bg-[var(--nim-bg-secondary)] select-none ${
+                draggable={!!(onRowDragStart || onItemReorder)}
+                className={`tracker-table-row flex items-center gap-3 px-3 py-[7px] border-b border-[var(--nim-border)] transition-colors duration-100 hover:bg-[var(--nim-bg-secondary)] select-none ${
+                  onItemReorder ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                } ${
                   selectedIds.has(item.id) ? 'bg-[var(--nim-bg-secondary)]' : ''
                 } ${
                   selectedItemId && item.id === selectedItemId ? 'bg-[var(--nim-bg-secondary)]' : ''
@@ -1267,7 +1412,9 @@ export function TrackerTable({
                 onClick={(e) => handleRowClick(item, index, e)}
                 onDoubleClick={() => { if (item.system.documentPath) openItemInEditor(item); }}
                 onContextMenu={(e) => handleContextMenu(e, item, index)}
-                onDragStart={onRowDragStart ? (e) => onRowDragStart(e, item) : undefined}
+                onDragStart={handleDragStart}
+                onDragOver={handleDragOver}
+                onDrop={handleDrop}
               >
                 {/* Type icon - fixed width for alignment */}
                 <span className="shrink-0 w-5 flex items-center justify-center" style={{ color: getTypeColor(item.primaryType), opacity: 0.7 }}>
@@ -1315,8 +1462,13 @@ export function TrackerTable({
                   })}
                 </div>
               </div>
+              {dropIndex === index + 1 && onItemReorder && (
+                <div className="h-0.5 bg-[var(--nim-primary)] mx-3 pointer-events-none" />
+              )}
+              </React.Fragment>
             );
-          })
+          })}
+          </>
         )}
       </div>
 

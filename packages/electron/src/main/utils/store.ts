@@ -460,6 +460,7 @@ export interface WorkspaceState {
       | { kind: 'type'; typeId: string }
     >;
   };
+  trackerItemOrders?: Record<string, string[]>;
   // Issue key prefix for tracker items (e.g., "NIM", "APP"). Used for local-only trackers.
   // For synced trackers, the prefix is stored server-side in TrackerRoom metadata.
   issueKeyPrefix?: string;

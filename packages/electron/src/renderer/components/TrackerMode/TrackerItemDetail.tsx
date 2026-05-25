@@ -32,7 +32,7 @@ interface TrackerItemDetailProps {
   onClose: () => void;
   onSwitchToFilesMode?: () => void;
   onSwitchToAgentMode?: (sessionId: string) => void;
-  onLaunchSession?: (trackerItemId: string) => void;
+  onLaunchSession?: (trackerItemId: string) => Promise<void> | void;
   onArchive?: (itemId: string, archive: boolean) => void;
   onDelete?: (itemId: string) => void;
 }
@@ -512,6 +512,7 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
   // while the WebSocket sync is still in flight -- without this the user
   // would see a blank editor and mistake it for "no content".
   const [hasSyncedOnce, setHasSyncedOnce] = useState(false);
+  const [isLaunching, setIsLaunching] = useState(false);
   useEffect(() => {
     // Reset when a fresh provider is created (new item or new session).
     setHasSyncedOnce(false);
@@ -1166,12 +1167,30 @@ export const TrackerItemDetail: React.FC<TrackerItemDetailProps> = ({
                 )}
                 {onLaunchSession && (
                   <button
-                    className="flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium rounded text-nim-muted hover:text-nim hover:bg-nim-tertiary transition-colors"
-                    onClick={() => onLaunchSession(item.id)}
-                    title="Launch a new AI session for this item"
+                    className="flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium rounded text-nim-muted hover:text-nim hover:bg-nim-tertiary transition-colors disabled:opacity-60 disabled:cursor-wait"
+                    onClick={async () => {
+                      if (isLaunching) return;
+                      setIsLaunching(true);
+                      try {
+                        await onLaunchSession(item.id);
+                      } finally {
+                        setIsLaunching(false);
+                      }
+                    }}
+                    disabled={isLaunching}
+                    title={isLaunching ? 'Launching session…' : 'Launch a new AI session for this item'}
                   >
-                    <MaterialSymbol icon="add" size={14} />
-                    Launch Session
+                    {isLaunching ? (
+                      <>
+                        <MaterialSymbol icon="progress_activity" size={14} className="animate-spin" />
+                        Launching…
+                      </>
+                    ) : (
+                      <>
+                        <MaterialSymbol icon="add" size={14} />
+                        Launch Session
+                      </>
+                    )}
                   </button>
                 )}
               </div>

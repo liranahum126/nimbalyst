@@ -3,7 +3,6 @@ import { useAtomValue } from 'jotai';
 import {
   MaterialSymbol,
   globalRegistry,
-  parseTrackerYAML,
   type TrackerDataModel,
   type TrackerSyncMode,
 } from '@nimbalyst/runtime';
@@ -18,6 +17,7 @@ import {
   requiresTrackerUpgradeConfirmation,
 } from './trackerConfigUpgrade';
 import { TrackerTypeCreator } from './TrackerTypeCreator';
+import { deleteTrackerYAML } from '../../../services/TrackerTypeFiles';
 import {
   loadLayout,
   saveLayout,
@@ -57,36 +57,6 @@ function TrackerTypeCount({ type }: { type: string }) {
   return <>{count}</>;
 }
 
-/** Find the YAML file in .nimbalyst/trackers whose parsed `type` matches and delete it. */
-async function deleteCustomTrackerYAML(workspacePath: string, type: string): Promise<boolean> {
-  const api = (window as any).electronAPI;
-  const trackersDir = `${workspacePath}/.nimbalyst/trackers`;
-  let files: Array<{ type: string; name: string }> = [];
-  try {
-    files = await api.getFolderContents(trackersDir);
-  } catch {
-    return false;
-  }
-  const yamlFiles = files.filter(
-    (f) => f.type === 'file' && (f.name.endsWith('.yaml') || f.name.endsWith('.yml'))
-  );
-  for (const file of yamlFiles) {
-    const filePath = `${trackersDir}/${file.name}`;
-    try {
-      const result = await api.readFileContent(filePath);
-      if (!result?.success || !result.content) continue;
-      const model = parseTrackerYAML(result.content);
-      if (model.type === type) {
-        await api.deleteFile(filePath);
-        return true;
-      }
-    } catch {
-      // Skip unparseable files
-    }
-  }
-  return false;
-}
-
 /**
  * Trash button that subscribes to the count atom so it can block deletion when items exist.
  * Rendered only for non-builtin tracker types.
@@ -111,7 +81,7 @@ function DeleteTrackerTypeButton({
     if (!window.confirm(`Delete tracker type "${model.displayNamePlural}"? This cannot be undone.`)) {
       return;
     }
-    const fileDeleted = await deleteCustomTrackerYAML(workspacePath, model.type);
+    const fileDeleted = await deleteTrackerYAML(workspacePath, model.type);
     if (!fileDeleted) {
       window.alert(
         `Could not find the source YAML file for "${model.displayNamePlural}" in .nimbalyst/trackers/. The tracker type was not deleted.`

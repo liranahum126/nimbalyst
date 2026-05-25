@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { AddFolderModal } from './AddFolderModal';
+import { ConfirmDialog } from './ConfirmDialog';
+import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { TrackerTypeCreator } from '../Settings/panels/TrackerTypeCreator';
 import { useAtomValue } from 'jotai';
 import { MaterialSymbol, globalRegistry } from '@nimbalyst/runtime';
@@ -19,12 +21,15 @@ import {
   moveEntry,
   setFolderCollapsed,
   addFolder,
+  renameFolder,
+  deleteFolder,
   EMPTY_LAYOUT,
   type TrackerSidebarLayout,
   type SidebarEntry,
   type DragLocation,
   type DropLocation,
 } from '../../services/TrackerSidebarLayout';
+import { deleteTrackerYAML } from '../../services/TrackerTypeFiles';
 import { readDragPayload, TRACKER_ITEM_DND_MIME, type DraggedTrackerItem } from './trackerItemDnd';
 
 const FOLDER_REORDER_MIME = 'application/x-nimbalyst-tracker-folder-reorder';
@@ -66,6 +71,89 @@ interface DropIndicator {
 }
 
 // ============================================================================
+// Context menu state
+// ============================================================================
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  kind: 'folder' | 'type';
+  id: string; // folder name or type id
+}
+
+interface ConfirmDeleteState {
+  kind: 'folder' | 'type';
+  id: string;
+  name: string;
+}
+
+// ============================================================================
+// TypeContextMenu — subscribes to count atom so delete can be gated correctly
+// ============================================================================
+
+function TypeContextMenu({
+  x,
+  y,
+  typeId,
+  model,
+  onDismiss,
+  onEdit,
+  onDelete,
+}: {
+  x: number;
+  y: number;
+  typeId: string;
+  model: TrackerDataModel | undefined;
+  onDismiss: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const count = useAtomValue(trackerItemCountByTypeAtom(typeId as TrackerItemType));
+  const isBuiltin = model ? globalRegistry.isBuiltin(model.type) : false;
+
+  const deleteDisabled = isBuiltin || count > 0;
+  const deleteDisabledReason: React.ReactNode | undefined = isBuiltin
+    ? (
+      <>
+        <strong>Built-in tracker type.</strong>
+        <span className="block mt-1 text-[var(--nim-text-muted)]">
+          Built-in types ship with the app and can't be removed.
+        </span>
+      </>
+    )
+    : count > 0
+    ? (
+      <>
+        <strong>{count} item{count === 1 ? '' : 's'} still exist.</strong>
+        <span className="block mt-1 text-[var(--nim-text-muted)]">
+          To unblock: open this tracker type, then delete or move every item to another type. Once the count reaches 0, this option will become available.
+        </span>
+      </>
+    )
+    : undefined;
+
+  const items: ContextMenuItem[] = [
+    {
+      id: 'edit',
+      label: 'Edit',
+      icon: 'edit',
+      onClick: onEdit,
+    },
+    {
+      id: 'delete',
+      label: 'Delete',
+      icon: 'delete',
+      destructive: true,
+      disabled: deleteDisabled,
+      disabledReason: deleteDisabledReason,
+      onClick: onDelete,
+    },
+  ];
+
+  return <ContextMenu x={x} y={y} items={items} onDismiss={onDismiss} />;
+}
+
+// ============================================================================
 // TrackerTypeButton (with both item-drop and reorder-drop support)
 // ============================================================================
 
@@ -80,6 +168,7 @@ function TrackerTypeButton({
   onReorderDragOver,
   onReorderDrop,
   onDragLeave,
+  onContextMenu,
 }: {
   tracker: TrackerDataModel;
   selectedType: string | 'all';
@@ -91,6 +180,7 @@ function TrackerTypeButton({
   onReorderDragOver?: (e: React.DragEvent) => void;
   onReorderDrop?: (e: React.DragEvent) => void;
   onDragLeave?: (e: React.DragEvent) => void;
+  onContextMenu?: (e: React.MouseEvent) => void;
 }) {
   const [isItemDropHover, setIsItemDropHover] = useState(false);
 
@@ -158,6 +248,7 @@ function TrackerTypeButton({
         onDragEnter={handleDragEnter}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
+        onContextMenu={onContextMenu}
       >
         <span style={{ color: tracker.color }}>
           <MaterialSymbol icon={tracker.icon} size={16} />
@@ -197,6 +288,19 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
   const [addFolderOpen, setAddFolderOpen] = useState(false);
   const [addTypeOpen, setAddTypeOpen] = useState(false);
   const addMenuRef = useRef<HTMLDivElement>(null);
+  const [filtersExpanded, setFiltersExpanded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nim.trackerSidebar.filtersExpanded') !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  // Context menu / edit / delete state
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [editingFolder, setEditingFolder] = useState<string | null>(null);
+  const [editingType, setEditingType] = useState<TrackerDataModel | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ConfirmDeleteState | null>(null);
 
   const updateLayout = useCallback((next: TrackerSidebarLayout) => {
     layoutRef.current = next;
@@ -437,6 +541,40 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
   };
 
   // ============================================================================
+  // Context menu handlers
+  // ============================================================================
+
+  const handleFolderContextMenu = useCallback((e: React.MouseEvent, folderName: string) => {
+    e.preventDefault();
+    setContextMenu({ x: e.clientX, y: e.clientY, kind: 'folder', id: folderName });
+  }, []);
+
+  const handleTypeContextMenu = useCallback((e: React.MouseEvent, typeId: string) => {
+    e.preventDefault();
+    setContextMenu({ x: e.clientX, y: e.clientY, kind: 'type', id: typeId });
+  }, []);
+
+  const handleConfirmDeleteExecute = useCallback(async () => {
+    if (!confirmDelete) return;
+
+    if (confirmDelete.kind === 'folder') {
+      const next = deleteFolder(layoutRef.current, confirmDelete.id);
+      updateLayout(next);
+      if (workspacePath) await saveLayout(workspacePath, next);
+    } else {
+      if (!workspacePath) {
+        setConfirmDelete(null);
+        return;
+      }
+      const fileDeleted = await deleteTrackerYAML(workspacePath, confirmDelete.id);
+      if (fileDeleted) {
+        globalRegistry.unregister(confirmDelete.id);
+      }
+    }
+    setConfirmDelete(null);
+  }, [confirmDelete, workspacePath, updateLayout]);
+
+  // ============================================================================
   // Render
   // ============================================================================
 
@@ -534,36 +672,52 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
       <div className="flex-1 overflow-y-auto">
         {/* Filter chips */}
         <div className="px-2 pt-2 pb-1">
-          <div className="text-[10px] font-semibold text-nim-faint uppercase tracking-wider px-1 mb-1.5">
-            Filters
-          </div>
-          <div className="flex flex-wrap gap-1">
-            {FILTER_CHIPS.map((chip) => {
-              const isActive = activeFilters.includes(chip.id);
-              return (
+          <button
+            onClick={() => {
+              const next = !filtersExpanded;
+              setFiltersExpanded(next);
+              try { localStorage.setItem('nim.trackerSidebar.filtersExpanded', next ? '1' : '0'); } catch {}
+            }}
+            className="w-full flex items-center gap-1 px-1 mb-1.5 text-[10px] font-semibold text-nim-faint hover:text-nim-muted uppercase tracking-wider cursor-pointer"
+            aria-expanded={filtersExpanded}
+          >
+            <MaterialSymbol icon={filtersExpanded ? 'expand_more' : 'chevron_right'} size={12} />
+            <span className="flex-1 text-left">Filters</span>
+            {!filtersExpanded && activeFilters.length > 0 && (
+              <span className="text-[9px] font-semibold text-[var(--nim-primary)]">{activeFilters.length}</span>
+            )}
+          </button>
+          {filtersExpanded && (
+            <>
+              <div className="flex flex-wrap gap-1">
+                {FILTER_CHIPS.map((chip) => {
+                  const isActive = activeFilters.includes(chip.id);
+                  return (
+                    <button
+                      key={chip.id}
+                      data-testid={`tracker-filter-${chip.id}`}
+                      className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        isActive
+                          ? 'bg-[var(--nim-primary)] text-white'
+                          : 'bg-nim-tertiary text-nim-muted hover:bg-nim-active hover:text-nim'
+                      }`}
+                      onClick={() => onToggleFilter(chip.id)}
+                    >
+                      <MaterialSymbol icon={chip.icon} size={13} />
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+              {activeFilters.length > 0 && (
                 <button
-                  key={chip.id}
-                  data-testid={`tracker-filter-${chip.id}`}
-                  className={`flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                    isActive
-                      ? 'bg-[var(--nim-primary)] text-white'
-                      : 'bg-nim-tertiary text-nim-muted hover:bg-nim-active hover:text-nim'
-                  }`}
-                  onClick={() => onToggleFilter(chip.id)}
+                  className="mt-1 px-1 text-[10px] text-nim-faint hover:text-nim-muted transition-colors"
+                  onClick={() => activeFilters.forEach((f) => onToggleFilter(f))}
                 >
-                  <MaterialSymbol icon={chip.icon} size={13} />
-                  {chip.label}
+                  Clear filters
                 </button>
-              );
-            })}
-          </div>
-          {activeFilters.length > 0 && (
-            <button
-              className="mt-1 px-1 text-[10px] text-nim-faint hover:text-nim-muted transition-colors"
-              onClick={() => activeFilters.forEach((f) => onToggleFilter(f))}
-            >
-              Clear filters
-            </button>
+              )}
+            </>
           )}
         </div>
 
@@ -611,6 +765,7 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
                   onReorderDragOver={(e) => handleTopLevelDragOver(e, entryIdx, false)}
                   onReorderDrop={(e) => handleTopLevelDrop(e, entryIdx)}
                   onDragLeave={() => setDropIndicator(null)}
+                  onContextMenu={(e) => handleTypeContextMenu(e, tracker.type)}
                 />
               );
             }
@@ -654,6 +809,7 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
                         setDropIndicator(null);
                       }
                     }}
+                    onContextMenu={(e) => handleFolderContextMenu(e, entry.name)}
                     className={`cursor-grab active:cursor-grabbing ${
                       isInsideTarget ? 'ring-2 ring-[var(--nim-primary)] rounded-md' : ''
                     }`}
@@ -705,6 +861,7 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
                             handleInFolderTypeDrop(e, entryIdx, typeIdx)
                           }
                           onDragLeave={() => setDropIndicator(null)}
+                          onContextMenu={(e) => handleTypeContextMenu(e, tracker.type)}
                         />
                       );
                     })}
@@ -716,6 +873,7 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
         </div>
       </div>
 
+      {/* Add folder modal */}
       {addFolderOpen && (
         <AddFolderModal
           existingFolderNames={layout.entries
@@ -730,12 +888,121 @@ export const TrackerSidebar: React.FC<TrackerSidebarProps> = ({
           }}
         />
       )}
+
+      {/* Add tracker type modal */}
       {addTypeOpen && workspacePath && (
         <TrackerTypeCreator
           workspacePath={workspacePath}
           onClose={() => setAddTypeOpen(false)}
           onCreated={() => setAddTypeOpen(false)}
         />
+      )}
+
+      {/* Edit folder modal */}
+      {editingFolder && (
+        <AddFolderModal
+          initialName={editingFolder}
+          existingFolderNames={layout.entries
+            .filter((e): e is Extract<SidebarEntry, { kind: 'folder' }> => e.kind === 'folder')
+            .map((e) => e.name)}
+          onCancel={() => setEditingFolder(null)}
+          onConfirm={async (newName) => {
+            const next = renameFolder(layoutRef.current, editingFolder, newName);
+            updateLayout(next);
+            if (workspacePath) await saveLayout(workspacePath, next);
+            setEditingFolder(null);
+          }}
+        />
+      )}
+
+      {/* Edit tracker type modal */}
+      {editingType && workspacePath && (
+        <TrackerTypeCreator
+          workspacePath={workspacePath}
+          editingModel={editingType}
+          onClose={() => setEditingType(null)}
+          onCreated={() => setEditingType(null)}
+        />
+      )}
+
+      {/* Delete confirmation dialog */}
+      {confirmDelete && (
+        <ConfirmDialog
+          title={`Delete "${confirmDelete.name}"?`}
+          destructive
+          confirmLabel="Delete"
+          message={
+            confirmDelete.kind === 'folder' ? (
+              <>
+                Tracker types inside this folder will move to the top level. No items will be
+                lost.
+              </>
+            ) : (
+              <>
+                This will remove the tracker type. Existing items of this type stay in the
+                database but won't be displayed. This cannot be undone.
+              </>
+            )
+          }
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={handleConfirmDeleteExecute}
+        />
+      )}
+
+      {/* Context menu */}
+      {contextMenu && (
+        contextMenu.kind === 'folder' ? (
+          <ContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            onDismiss={() => setContextMenu(null)}
+            items={[
+              {
+                id: 'rename',
+                label: 'Rename',
+                icon: 'edit',
+                onClick: () => {
+                  setEditingFolder(contextMenu.id);
+                  setContextMenu(null);
+                },
+              },
+              {
+                id: 'delete',
+                label: 'Delete',
+                icon: 'delete',
+                destructive: true,
+                onClick: () => {
+                  setConfirmDelete({ kind: 'folder', id: contextMenu.id, name: contextMenu.id });
+                  setContextMenu(null);
+                },
+              },
+            ]}
+          />
+        ) : (
+          <TypeContextMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            typeId={contextMenu.id}
+            model={modelMap.get(contextMenu.id)}
+            onDismiss={() => setContextMenu(null)}
+            onEdit={() => {
+              const model = modelMap.get(contextMenu.id);
+              if (model) setEditingType(model);
+              setContextMenu(null);
+            }}
+            onDelete={() => {
+              const model = modelMap.get(contextMenu.id);
+              if (model) {
+                setConfirmDelete({
+                  kind: 'type',
+                  id: model.type,
+                  name: model.displayNamePlural,
+                });
+              }
+              setContextMenu(null);
+            }}
+          />
+        )
       )}
     </div>
   );

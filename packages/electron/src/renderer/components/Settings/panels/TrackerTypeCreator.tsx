@@ -17,6 +17,7 @@ import {
   assignTypeToFolder,
   type TrackerSidebarLayout,
 } from '../../../services/TrackerSidebarLayout';
+import { writeTrackerYAML } from '../../../services/TrackerTypeFiles';
 
 // ============================================================================
 // Types
@@ -26,6 +27,8 @@ interface TrackerTypeCreatorProps {
   workspacePath: string;
   onClose: () => void;
   onCreated: () => void;
+  /** When provided, the modal opens in edit mode and populates from this model. */
+  editingModel?: TrackerDataModel;
 }
 
 interface FieldRow {
@@ -175,6 +178,21 @@ function buildFieldDefinition(row: FieldRow): FieldDefinition {
   return def;
 }
 
+/** Convert a FieldDefinition from the model back into a FieldRow for the editor. */
+function fieldDefToRow(def: FieldDefinition, locked: boolean): FieldRow {
+  const optionsStr = def.options
+    ? def.options.map((o) => o.label).join(', ')
+    : '';
+  return {
+    id: generateId(),
+    name: def.name,
+    type: def.type,
+    required: def.required ?? false,
+    options: optionsStr,
+    isLocked: locked,
+  };
+}
+
 // ============================================================================
 // Sub-components
 // ============================================================================
@@ -194,6 +212,7 @@ function FormInput({
   maxLength,
   className = '',
   mono = false,
+  disabled = false,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -201,6 +220,7 @@ function FormInput({
   maxLength?: number;
   className?: string;
   mono?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <input
@@ -209,7 +229,8 @@ function FormInput({
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       maxLength={maxLength}
-      className={`w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded-md text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] transition-colors placeholder:text-[var(--nim-text-faint)] ${mono ? 'font-mono' : ''} ${className}`}
+      disabled={disabled}
+      className={`w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded-md text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] transition-colors placeholder:text-[var(--nim-text-faint)] ${mono ? 'font-mono' : ''} ${disabled ? 'opacity-60 cursor-not-allowed' : ''} ${className}`}
     />
   );
 }
@@ -223,12 +244,15 @@ function FieldRowEditor({
   row,
   onUpdate,
   onRemove,
+  allDisabled,
 }: {
   row: FieldRow;
   onUpdate: (updated: FieldRow) => void;
   onRemove: () => void;
+  allDisabled?: boolean;
 }) {
   const showOptions = row.type === 'select' || row.type === 'multiselect';
+  const isEffectivelyLocked = row.isLocked || allDisabled;
 
   return (
     <div className="flex flex-col gap-1.5 px-3 py-2.5 bg-[var(--nim-bg)] rounded-md border border-[var(--nim-border)]">
@@ -238,13 +262,14 @@ function FieldRowEditor({
           value={row.name}
           onChange={(e) => onUpdate({ ...row, name: e.target.value })}
           placeholder="field_name"
-          disabled={row.isLocked}
-          className={`flex-1 px-2 py-1 text-[12px] font-mono bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] transition-colors placeholder:text-[var(--nim-text-faint)] ${row.isLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
+          disabled={isEffectivelyLocked}
+          className={`flex-1 px-2 py-1 text-[12px] font-mono bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] transition-colors placeholder:text-[var(--nim-text-faint)] ${isEffectivelyLocked ? 'opacity-60 cursor-not-allowed' : ''}`}
         />
         <select
           value={row.type}
           onChange={(e) => onUpdate({ ...row, type: e.target.value as FieldType })}
-          className="px-2 py-1 text-[12px] bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] cursor-pointer"
+          disabled={allDisabled}
+          className={`px-2 py-1 text-[12px] bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] cursor-pointer ${allDisabled ? 'opacity-60 cursor-not-allowed' : ''}`}
         >
           {FIELD_TYPES.map((ft) => (
             <option key={ft.value} value={ft.value}>
@@ -252,16 +277,17 @@ function FieldRowEditor({
             </option>
           ))}
         </select>
-        <label className="flex items-center gap-1 text-[11px] text-[var(--nim-text-muted)] cursor-pointer select-none whitespace-nowrap">
+        <label className={`flex items-center gap-1 text-[11px] text-[var(--nim-text-muted)] select-none whitespace-nowrap ${allDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
           <input
             type="checkbox"
             checked={row.required}
             onChange={(e) => onUpdate({ ...row, required: e.target.checked })}
-            className="cursor-pointer"
+            disabled={allDisabled}
+            className={allDisabled ? 'cursor-not-allowed' : 'cursor-pointer'}
           />
           Required
         </label>
-        {row.isLocked ? (
+        {isEffectivelyLocked ? (
           <div className="w-5 h-5 shrink-0 flex items-center justify-center">
             <MaterialSymbol icon="lock" size={12} className="text-[var(--nim-text-faint)]" />
           </div>
@@ -282,7 +308,8 @@ function FieldRowEditor({
             value={row.options}
             onChange={(e) => onUpdate({ ...row, options: e.target.value })}
             placeholder="Option 1, Option 2, Option 3"
-            className="w-full px-2 py-1 text-[11px] bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] transition-colors placeholder:text-[var(--nim-text-faint)]"
+            disabled={allDisabled}
+            className={`w-full px-2 py-1 text-[11px] bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] transition-colors placeholder:text-[var(--nim-text-faint)] ${allDisabled ? 'opacity-60 cursor-not-allowed' : ''}`}
           />
           <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">Comma-separated option labels</p>
         </div>
@@ -295,23 +322,42 @@ function FieldRowEditor({
 // TrackerTypeCreator
 // ============================================================================
 
-export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: TrackerTypeCreatorProps) {
-  const [displayName, setDisplayName] = useState('');
-  const [displayNamePlural, setDisplayNamePlural] = useState('');
-  const [typeId, setTypeId] = useState('');
+export function TrackerTypeCreator({
+  workspacePath,
+  onClose,
+  onCreated,
+  editingModel,
+}: TrackerTypeCreatorProps) {
+  const isEditMode = editingModel !== undefined;
+  const isBuiltinEdit = isEditMode && globalRegistry.isBuiltin(editingModel!.type);
+
+  // Initialize form state — in edit mode, populate from editingModel
+  const [displayName, setDisplayName] = useState(editingModel?.displayName ?? '');
+  const [displayNamePlural, setDisplayNamePlural] = useState(editingModel?.displayNamePlural ?? '');
+  const [typeId, setTypeId] = useState(editingModel?.type ?? '');
   const [typeIdManuallyEdited, setTypeIdManuallyEdited] = useState(false);
-  const [idPrefix, setIdPrefix] = useState('');
+  const [idPrefix, setIdPrefix] = useState(editingModel?.idPrefix ?? '');
   const [idPrefixManuallyEdited, setIdPrefixManuallyEdited] = useState(false);
-  const [icon, setIcon] = useState('task_alt');
-  const [color, setColor] = useState('#3b82f6');
-  const [colorInput, setColorInput] = useState('#3b82f6');
-  const [inlineMode, setInlineMode] = useState(true);
-  const [fullDocMode, setFullDocMode] = useState(false);
-  const [fields, setFields] = useState<FieldRow[]>(buildDefaultFields);
+  const [icon, setIcon] = useState(editingModel?.icon ?? 'task_alt');
+  const [color, setColor] = useState(editingModel?.color ?? '#3b82f6');
+  const [colorInput, setColorInput] = useState(editingModel?.color ?? '#3b82f6');
+  const [inlineMode, setInlineMode] = useState(editingModel?.modes?.inline ?? true);
+  const [fullDocMode, setFullDocMode] = useState(editingModel?.modes?.fullDocument ?? false);
+
+  // Build initial field rows from editingModel or defaults
+  const [fields, setFields] = useState<FieldRow[]>(() => {
+    if (editingModel?.fields && editingModel.fields.length > 0) {
+      return editingModel.fields.map((def) =>
+        fieldDefToRow(def, def.name === 'title')
+      );
+    }
+    return buildDefaultFields();
+  });
+
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Folder state
+  // Folder state (only used in create mode)
   const [sidebarLayout, setSidebarLayout] = useState<TrackerSidebarLayout>({ entries: [] });
   const [selectedFolder, setSelectedFolder] = useState<string>('');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
@@ -320,6 +366,7 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
   const overlayRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (isEditMode) return; // No folder dropdown needed in edit mode
     (async () => {
       let saved = await loadLayout(workspacePath);
       if (saved.entries.length === 0) {
@@ -329,26 +376,28 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
       }
       setSidebarLayout(saved);
     })();
-  }, [workspacePath]);
+  }, [workspacePath, isEditMode]);
 
   // Sync color input with color state when swatch is clicked
   useEffect(() => {
     setColorInput(color);
   }, [color]);
 
-  // Auto-derive typeId from displayName when not manually edited
+  // Auto-derive typeId from displayName when not manually edited (create mode only)
   useEffect(() => {
+    if (isEditMode) return;
     if (!typeIdManuallyEdited) {
       setTypeId(toKebabCase(displayName));
     }
-  }, [displayName, typeIdManuallyEdited]);
+  }, [displayName, typeIdManuallyEdited, isEditMode]);
 
-  // Auto-derive idPrefix from displayName when not manually edited
+  // Auto-derive idPrefix from displayName when not manually edited (create mode only)
   useEffect(() => {
+    if (isEditMode) return;
     if (!idPrefixManuallyEdited) {
       setIdPrefix(deriveIdPrefix(displayName));
     }
-  }, [displayName, idPrefixManuallyEdited]);
+  }, [displayName, idPrefixManuallyEdited, isEditMode]);
 
   const handleOverlayClick = useCallback((e: React.MouseEvent) => {
     if (e.target === overlayRef.current) {
@@ -358,14 +407,16 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
 
   const handleDisplayNameChange = useCallback((val: string) => {
     setDisplayName(val);
-    if (!typeIdManuallyEdited) {
-      setTypeId(toKebabCase(val));
-    }
-    if (!idPrefixManuallyEdited) {
-      setIdPrefix(deriveIdPrefix(val));
+    if (!isEditMode) {
+      if (!typeIdManuallyEdited) {
+        setTypeId(toKebabCase(val));
+      }
+      if (!idPrefixManuallyEdited) {
+        setIdPrefix(deriveIdPrefix(val));
+      }
     }
     setErrors((prev) => ({ ...prev, displayName: undefined }));
-  }, [typeIdManuallyEdited, idPrefixManuallyEdited]);
+  }, [typeIdManuallyEdited, idPrefixManuallyEdited, isEditMode]);
 
   const handleTypeIdChange = useCallback((val: string) => {
     const normalized = val.toLowerCase();
@@ -419,7 +470,7 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
     setFields((prev) => prev.filter((f) => f.id !== id));
   }, []);
 
-  const validate = useCallback((): FormErrors => {
+  const validateCreate = useCallback((): FormErrors => {
     const errs: FormErrors = {};
 
     if (!displayName.trim()) {
@@ -451,8 +502,22 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
     return errs;
   }, [displayName, typeId, idPrefix, fields]);
 
+  const validateEdit = useCallback((): FormErrors => {
+    const errs: FormErrors = {};
+    if (!displayName.trim()) {
+      errs.displayName = 'Display name is required.';
+    }
+    if (!isBuiltinEdit) {
+      const validFields = fields.filter((f) => f.name.trim());
+      if (validFields.length === 0) {
+        errs.fields = 'At least one field with a name is required.';
+      }
+    }
+    return errs;
+  }, [displayName, fields, isBuiltinEdit]);
+
   const handleCreate = useCallback(async () => {
-    const errs = validate();
+    const errs = validateCreate();
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
       return;
@@ -524,7 +589,7 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
       setIsSubmitting(false);
     }
   }, [
-    validate,
+    validateCreate,
     fields,
     typeId,
     displayName,
@@ -542,11 +607,81 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
     newFolderName,
   ]);
 
+  const handleSave = useCallback(async () => {
+    if (!editingModel) return;
+
+    const errs = validateEdit();
+    if (Object.keys(errs).length > 0) {
+      setErrors(errs);
+      return;
+    }
+
+    setIsSubmitting(true);
+    setErrors({});
+
+    try {
+      const fieldDefs: FieldDefinition[] = isBuiltinEdit
+        ? editingModel.fields // don't change fields for builtins
+        : fields.filter((f) => f.name.trim()).map(buildFieldDefinition);
+
+      const updated: TrackerDataModel = {
+        ...editingModel,
+        displayName: displayName.trim(),
+        displayNamePlural: displayNamePlural.trim() || `${displayName.trim()}s`,
+        icon,
+        color,
+        modes: {
+          inline: inlineMode,
+          fullDocument: fullDocMode,
+        },
+        fields: fieldDefs,
+      };
+
+      const result = await writeTrackerYAML(workspacePath, updated);
+      if (!result.success) {
+        setErrors({ submit: result.error ?? 'Failed to save tracker file.' });
+        setIsSubmitting(false);
+        return;
+      }
+
+      globalRegistry.register(updated);
+      onCreated();
+      onClose();
+    } catch (err) {
+      setErrors({ submit: err instanceof Error ? err.message : 'An unexpected error occurred.' });
+      setIsSubmitting(false);
+    }
+  }, [
+    editingModel,
+    validateEdit,
+    fields,
+    displayName,
+    displayNamePlural,
+    icon,
+    color,
+    inlineMode,
+    fullDocMode,
+    workspacePath,
+    onCreated,
+    onClose,
+    isBuiltinEdit,
+  ]);
+
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       onClose();
     }
   }, [onClose]);
+
+  const modalTitle = isEditMode ? 'Edit Tracker Type' : 'Create Custom Tracker Type';
+  const modalSubtitle = isEditMode
+    ? isBuiltinEdit
+      ? 'Cosmetic edits only — fields and IDs are locked for built-in types.'
+      : 'Edit display settings and fields for this tracker type.'
+    : 'Define a new tracker type for your workspace.';
+  const submitLabel = isEditMode
+    ? isSubmitting ? 'Saving…' : 'Save Changes'
+    : isSubmitting ? 'Creating…' : 'Create Tracker';
 
   return (
     <div
@@ -563,8 +698,8 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--nim-border)] shrink-0">
           <div>
-            <h2 className="text-[15px] font-semibold text-[var(--nim-text)]">Create Custom Tracker Type</h2>
-            <p className="text-[12px] text-[var(--nim-text-muted)] mt-0.5">Define a new tracker type for your workspace.</p>
+            <h2 className="text-[15px] font-semibold text-[var(--nim-text)]">{modalTitle}</h2>
+            <p className="text-[12px] text-[var(--nim-text-muted)] mt-0.5">{modalSubtitle}</p>
           </div>
           <button
             onClick={onClose}
@@ -605,22 +740,45 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
 
           {/* Type ID */}
           <div>
-            <FormLabel>Type ID</FormLabel>
+            <FormLabel>
+              Type ID
+              {isEditMode && (
+                <span className="inline-flex items-center gap-1 ml-2 normal-case">
+                  <MaterialSymbol icon="lock" size={11} className="text-[var(--nim-text-faint)]" />
+                  <span className="text-[10px] font-normal text-[var(--nim-text-faint)]">
+                    Cannot be changed after creation
+                  </span>
+                </span>
+              )}
+            </FormLabel>
             <FormInput
               value={typeId}
               onChange={handleTypeIdChange}
               placeholder="e.g. bug-report"
               mono
+              disabled={isEditMode}
             />
             <InlineError message={errors.typeId} />
-            <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">
-              Lowercase letters, digits, hyphens, underscores. Cannot be changed later.
-            </p>
+            {!isEditMode && (
+              <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">
+                Lowercase letters, digits, hyphens, underscores. Cannot be changed later.
+              </p>
+            )}
           </div>
 
           {/* ID Prefix */}
           <div>
-            <FormLabel>ID Prefix</FormLabel>
+            <FormLabel>
+              ID Prefix
+              {isEditMode && (
+                <span className="inline-flex items-center gap-1 ml-2 normal-case">
+                  <MaterialSymbol icon="lock" size={11} className="text-[var(--nim-text-faint)]" />
+                  <span className="text-[10px] font-normal text-[var(--nim-text-faint)]">
+                    Cannot be changed after creation
+                  </span>
+                </span>
+              )}
+            </FormLabel>
             <div className="flex items-center gap-2">
               <div className="w-28">
                 <FormInput
@@ -629,14 +787,17 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
                   placeholder="e.g. bugr"
                   maxLength={4}
                   mono
+                  disabled={isEditMode}
                 />
               </div>
               <span className="text-[13px] text-[var(--nim-text-faint)] font-mono">-01J...</span>
             </div>
             <InlineError message={errors.idPrefix} />
-            <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">
-              3-4 lowercase alphanumeric characters, no leading digit.
-            </p>
+            {!isEditMode && (
+              <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">
+                3-4 lowercase alphanumeric characters, no leading digit.
+              </p>
+            )}
           </div>
 
           {/* Icon */}
@@ -737,59 +898,84 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
             </div>
           </div>
 
-          {/* Folder */}
-          <div>
-            <FormLabel>Folder</FormLabel>
-            <select
-              value={isCreatingFolder ? '__new__' : selectedFolder}
-              onChange={(e) => {
-                if (e.target.value === '__new__') {
-                  setIsCreatingFolder(true);
-                  setSelectedFolder('');
-                } else {
-                  setIsCreatingFolder(false);
-                  setSelectedFolder(e.target.value);
-                }
-              }}
-              className="w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded-md text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] cursor-pointer transition-colors"
-            >
-              <option value="">(no folder)</option>
-              {sidebarLayout.entries
-                .filter((e): e is Extract<typeof e, { kind: 'folder' }> => e.kind === 'folder')
-                .map((f) => (
-                  <option key={f.name} value={f.name}>{f.name}</option>
-                ))}
-              <option value="__new__">Create new folder…</option>
-            </select>
-            {isCreatingFolder && (
-              <div className="mt-2">
-                <input
-                  type="text"
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  placeholder="New folder name"
-                  autoFocus
-                  className="w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-primary)] rounded-md text-[var(--nim-text)] outline-none transition-colors placeholder:text-[var(--nim-text-faint)]"
-                />
-                <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">
-                  The folder will be created when you click "Create Tracker".
-                </p>
-              </div>
-            )}
-          </div>
+          {/* Folder (create mode only) */}
+          {!isEditMode && (
+            <div>
+              <FormLabel>Folder</FormLabel>
+              <select
+                value={isCreatingFolder ? '__new__' : selectedFolder}
+                onChange={(e) => {
+                  if (e.target.value === '__new__') {
+                    setIsCreatingFolder(true);
+                    setSelectedFolder('');
+                  } else {
+                    setIsCreatingFolder(false);
+                    setSelectedFolder(e.target.value);
+                  }
+                }}
+                className="w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-border)] rounded-md text-[var(--nim-text)] outline-none focus:border-[var(--nim-primary)] cursor-pointer transition-colors"
+              >
+                <option value="">(no folder)</option>
+                {sidebarLayout.entries
+                  .filter((e): e is Extract<typeof e, { kind: 'folder' }> => e.kind === 'folder')
+                  .map((f) => (
+                    <option key={f.name} value={f.name}>{f.name}</option>
+                  ))}
+                <option value="__new__">Create new folder…</option>
+              </select>
+              {isCreatingFolder && (
+                <div className="mt-2">
+                  <input
+                    type="text"
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder="New folder name"
+                    autoFocus
+                    className="w-full px-2.5 py-1.5 text-[13px] bg-[var(--nim-bg)] border border-[var(--nim-primary)] rounded-md text-[var(--nim-text)] outline-none transition-colors placeholder:text-[var(--nim-text-faint)]"
+                  />
+                  <p className="text-[10px] text-[var(--nim-text-faint)] mt-1">
+                    The folder will be created when you click "Create Tracker".
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Fields */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <FormLabel>Fields</FormLabel>
-              <button
-                onClick={addField}
-                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] bg-[var(--nim-bg-secondary)] hover:bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] rounded cursor-pointer transition-colors"
-              >
-                <MaterialSymbol icon="add" size={12} />
-                Add field
-              </button>
+              {!isBuiltinEdit && (
+                <button
+                  onClick={addField}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-[var(--nim-text-muted)] hover:text-[var(--nim-text)] bg-[var(--nim-bg-secondary)] hover:bg-[var(--nim-bg-tertiary)] border border-[var(--nim-border)] rounded cursor-pointer transition-colors"
+                >
+                  <MaterialSymbol icon="add" size={12} />
+                  Add field
+                </button>
+              )}
             </div>
+
+            {/* Edit-mode warning banner (non-builtin only) */}
+            {isEditMode && !isBuiltinEdit && (
+              <div className="flex items-start gap-2 px-3 py-2.5 mb-3 bg-[rgba(245,158,11,0.08)] border border-[rgba(245,158,11,0.25)] rounded-md">
+                <MaterialSymbol icon="info" size={13} className="text-[#f59e0b] shrink-0 mt-0.5" />
+                <p className="text-[11px] text-[var(--nim-text-muted)] leading-relaxed">
+                  Renaming a field doesn't migrate existing item data. Removed fields stay in the database but won't display.
+                </p>
+              </div>
+            )}
+
+            {/* Builtin fields locked notice */}
+            {isBuiltinEdit && (
+              <div className="flex items-start gap-2 px-3 py-2.5 mb-3 bg-[var(--nim-bg-secondary)] border border-[var(--nim-border)] rounded-md">
+                <MaterialSymbol icon="lock" size={13} className="text-[var(--nim-text-faint)] shrink-0 mt-0.5" />
+                <p className="text-[11px] text-[var(--nim-text-muted)] leading-relaxed">
+                  Built-in type — fields cannot be edited.
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-col gap-2">
               {fields.map((row) => (
                 <FieldRowEditor
@@ -797,6 +983,7 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
                   row={row}
                   onUpdate={(updated) => updateField(row.id, updated)}
                   onRemove={() => removeField(row.id)}
+                  allDisabled={isBuiltinEdit}
                 />
               ))}
             </div>
@@ -821,11 +1008,11 @@ export function TrackerTypeCreator({ workspacePath, onClose, onCreated }: Tracke
               Cancel
             </button>
             <button
-              onClick={handleCreate}
+              onClick={isEditMode ? handleSave : handleCreate}
               disabled={isSubmitting}
               className="px-3.5 py-1.5 text-[13px] font-medium text-white bg-[var(--nim-primary)] hover:opacity-90 rounded-md cursor-pointer transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {isSubmitting ? 'Creating…' : 'Create Tracker'}
+              {submitLabel}
             </button>
           </div>
         </div>

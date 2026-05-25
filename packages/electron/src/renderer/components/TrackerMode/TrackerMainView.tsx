@@ -40,6 +40,13 @@ import { ModelIdentifier } from '@nimbalyst/runtime/ai/server/types';
 import { store } from '../../store';
 import { useFloatingMenu } from '../../hooks/useFloatingMenu';
 import { buildTrackerTagOptions, filterTrackerItemsByTags } from './trackerTagFilterUtils';
+import {
+  loadItemOrders,
+  saveItemOrder,
+  applyOrder,
+  moveItem,
+  reconcileOrder,
+} from '../../services/TrackerItemOrder';
 
 export type ViewMode = 'list' | 'table' | 'kanban';
 
@@ -381,6 +388,46 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
     itemIds: prewarmItemIds,
     enabled: hasTeam,
   });
+
+  // Per-type item order (persisted in workspace state)
+  const [itemOrder, setItemOrder] = useState<string[]>([]);
+  const selectedType = filterType !== 'all' ? filterType : null;
+
+  useEffect(() => {
+    if (!workspacePath || !selectedType) {
+      setItemOrder([]);
+      return;
+    }
+    let cancelled = false;
+    loadItemOrders(workspacePath).then((all) => {
+      if (cancelled) return;
+      const savedOrder = all[selectedType] ?? [];
+      const cleaned = reconcileOrder(filteredItems, savedOrder);
+      setItemOrder(cleaned);
+      if (cleaned.length !== savedOrder.length) {
+        saveItemOrder(workspacePath, selectedType, cleaned).catch((err) => {
+          console.error('[TrackerMainView] Failed to save reconciled order', err);
+        });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [workspacePath, selectedType, filteredItems]);
+
+  const orderedItems = useMemo(
+    () => (selectedType ? applyOrder(filteredItems, itemOrder) : filteredItems),
+    [filteredItems, itemOrder, selectedType]
+  );
+
+  const handleItemReorder = useCallback(async (fromIndex: number, toIndex: number) => {
+    if (!workspacePath || !selectedType) return;
+    const newOrder = moveItem(orderedItems, fromIndex, toIndex);
+    setItemOrder(newOrder);
+    try {
+      await saveItemOrder(workspacePath, selectedType, newOrder);
+    } catch (err) {
+      console.error('[TrackerMainView] saveItemOrder failed', err);
+    }
+  }, [workspacePath, selectedType, orderedItems]);
 
   const handleItemSelect = useCallback((itemId: string) => {
     setModeLayout({ selectedItemId: itemId });
@@ -817,7 +864,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
               onNewItem={handleNewItem}
               onItemSelect={handleItemSelect}
               selectedItemId={selectedItemId}
-              overrideItems={filteredItems}
+              overrideItems={orderedItems}
               onArchiveItems={handleArchiveItems}
               onDeleteItems={handleDeleteItems}
               onCopyDeepLink={teamOrgId ? handleCopyDeepLink : undefined}
@@ -847,6 +894,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
               columnConfig={columnConfig}
               onColumnConfigChange={handleColumnConfigChange}
               onRowDragStart={handleRowDragStart}
+              onItemReorder={selectedType ? handleItemReorder : undefined}
             />
           ) : (
             <KanbanBoard
