@@ -103,13 +103,11 @@ export const DisplayOptionsPanel: React.FC<DisplayOptionsPanelProps> = ({
     c => !config.visibleColumns.includes(c.id)
   );
 
-  // Grouping options
   const groupByOptions = [
     { value: '', label: 'No grouping' },
-    { value: 'status', label: 'Status' },
-    { value: 'priority', label: 'Priority' },
-    { value: 'type', label: 'Type' },
-    { value: 'owner', label: 'Owner' },
+    ...availableColumns
+      .filter((c) => c.id !== 'title' && c.id !== 'description')
+      .map((c) => ({ value: c.id, label: c.label })),
   ];
 
   return (

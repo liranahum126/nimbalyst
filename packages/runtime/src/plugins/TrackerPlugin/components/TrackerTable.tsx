@@ -16,8 +16,9 @@ import {
   LEGACY_KEY_TO_TYPE,
   buildFullDocumentTrackerId,
 } from '../documentHeader/frontmatterUtils';
-import { getRecordTitle, getRecordStatus, getRecordPriority, getFieldByRole, resolveRoleFieldName } from '../trackerRecordAccessors';
+import { getRecordTitle, getRecordStatus, getRecordPriority, getFieldByRole, resolveRoleFieldName, getRecordField } from '../trackerRecordAccessors';
 import { globalRegistry, parseDate } from '../models';
+import type { TrackerDataModel } from '../models';
 import {usePostHog} from "posthog-js/react";
 import {
   resolveColumnsForType,
@@ -37,6 +38,151 @@ import { useTrackerRows } from './useTrackerRows';
 
 export type SortColumn = 'title' | 'type' | 'status' | 'priority' | 'progress' | 'module' | 'lastIndexed' | (string & {});
 export type SortDirection = 'asc' | 'desc';
+
+const NO_VALUE_KEY = '__no_value__';
+
+interface ItemGroup {
+  key: string;
+  label: string;
+  items: TrackerRecord[];
+  startIndex: number;
+}
+
+function getItemGroupKey(item: TrackerRecord, groupBy: string): string {
+  const raw = getRecordField(item, groupBy);
+  if (Array.isArray(raw)) {
+    return raw.length === 0 ? NO_VALUE_KEY : raw.map((v) => String(v).toLowerCase().trim()).join(', ');
+  }
+  if (raw == null || raw === '') {
+    return NO_VALUE_KEY;
+  }
+  return String(raw).toLowerCase().trim();
+}
+
+function groupItems(
+  items: TrackerRecord[],
+  groupBy: string,
+  model: TrackerDataModel | undefined
+): ItemGroup[] {
+  if (!groupBy) return [{ key: 'all', label: '', items, startIndex: 0 }];
+
+  const buckets = new Map<string, TrackerRecord[]>();
+  const order: string[] = [];
+
+  for (const item of items) {
+    const bucketKey = getItemGroupKey(item, groupBy);
+    if (!buckets.has(bucketKey)) {
+      buckets.set(bucketKey, []);
+      order.push(bucketKey);
+    }
+    buckets.get(bucketKey)!.push(item);
+  }
+
+  const field = model?.fields.find((f) => f.name === groupBy);
+  let sortedKeys: string[];
+  if (field?.options && field.options.length > 0) {
+    const optionOrder = new Map<string, number>();
+    field.options.forEach((opt, idx) => {
+      optionOrder.set(opt.value.toLowerCase().trim(), idx);
+      optionOrder.set(opt.label.toLowerCase().trim(), idx);
+    });
+    sortedKeys = order.slice().sort((a, b) => {
+      const ia = optionOrder.get(a);
+      const ib = optionOrder.get(b);
+      if (ia != null && ib != null) return ia - ib;
+      if (ia != null) return -1;
+      if (ib != null) return 1;
+      return a.localeCompare(b);
+    });
+  } else {
+    sortedKeys = order.slice().sort((a, b) => a.localeCompare(b));
+  }
+
+  sortedKeys = sortedKeys.filter((k) => k !== NO_VALUE_KEY);
+  if (buckets.has(NO_VALUE_KEY)) sortedKeys.push(NO_VALUE_KEY);
+
+  let cursor = 0;
+  return sortedKeys.map((key) => {
+    const bucketItems = buckets.get(key)!;
+    let label = key;
+    if (key === NO_VALUE_KEY) {
+      label = `(No ${groupBy})`;
+    } else if (field?.options) {
+      const keyLower = key.toLowerCase().trim();
+      const opt = field.options.find((o) => o.value.toLowerCase().trim() === keyLower || o.label.toLowerCase().trim() === keyLower);
+      if (opt) label = opt.label;
+    }
+    const group: ItemGroup = { key, label, items: bucketItems, startIndex: cursor };
+    cursor += bucketItems.length;
+    return group;
+  });
+}
+
+// ============================================================================
+// Tier computation (within-group secondary sort tiers)
+// ============================================================================
+
+interface ItemTier {
+  /** Sort-column value used as tier key */
+  key: string;
+  /** Human-readable label for the tier divider */
+  label: string;
+  items: TrackerRecord[];
+  /** Index of the first item in this tier, relative to the group */
+  startIndexInGroup: number;
+}
+
+/**
+ * Split a group's items into consecutive tiers based on their sort-column value.
+ * Items are already sorted, so equal-value runs map directly to tiers.
+ * Returns a single "all" tier when no sortBy is provided (no tier dividers rendered).
+ */
+function computeTiers(
+  groupItems: TrackerRecord[],
+  sortBy: string,
+  model: TrackerDataModel | undefined
+): ItemTier[] {
+  if (!sortBy) {
+    return [{ key: 'all', label: '', items: groupItems, startIndexInGroup: 0 }];
+  }
+
+  const tiers: ItemTier[] = [];
+  let currentKey: string | null = null;
+  let currentItems: TrackerRecord[] = [];
+  let startIdx = 0;
+
+  for (let i = 0; i < groupItems.length; i++) {
+    const raw = getRecordField(groupItems[i], sortBy);
+    const key = raw == null || raw === '' ? NO_VALUE_KEY : String(raw);
+
+    if (key !== currentKey) {
+      if (currentItems.length > 0 && currentKey !== null) {
+        const field = model?.fields.find(f => f.name === sortBy);
+        const label = currentKey === NO_VALUE_KEY
+          ? `(No ${sortBy})`
+          : field?.options?.find(o => o.value === currentKey)?.label ?? currentKey;
+        tiers.push({ key: currentKey, label, items: currentItems, startIndexInGroup: startIdx });
+      }
+      currentKey = key;
+      currentItems = [groupItems[i]];
+      startIdx = i;
+    } else {
+      currentItems.push(groupItems[i]);
+    }
+  }
+
+  if (currentItems.length > 0 && currentKey !== null) {
+    const field = model?.fields.find(f => f.name === sortBy);
+    const label = currentKey === NO_VALUE_KEY
+      ? `(No ${sortBy})`
+      : field?.options?.find(o => o.value === currentKey)?.label ?? currentKey;
+    tiers.push({ key: currentKey, label, items: currentItems, startIndexInGroup: startIdx });
+  }
+
+  return tiers;
+}
+
+// ============================================================================
 
 interface TrackerTableProps {
   filterType?: TrackerItemType | 'all';
@@ -150,18 +296,6 @@ function getTypeDescription(type: TrackerItemType): { title: string; description
 /**
  * Get color for tracker type (used for icons and accents)
  */
-function getTypeColor(type: TrackerItemType): string {
-  const colors: Record<TrackerItemType, string> = {
-    'bug': '#dc2626',
-    'task': '#2563eb',
-    'plan': '#7c3aed',
-    'idea': '#ca8a04',
-    'decision': '#8b5cf6',
-    'automation': '#60a5fa',
-    'feature': '#10b981',
-  };
-  return colors[type] || '#6b7280';
-}
 
 /**
  * Multi-select checkbox dropdown for filtering table columns.
@@ -274,18 +408,6 @@ function getPriorityColor(priority: string | undefined): string {
   return priorityColors[priority] || '#6b7280';
 }
 
-function getTypeIcon(type: TrackerItemType): string {
-  const icons: Record<TrackerItemType, string> = {
-    'bug': 'bug_report',
-    'task': 'check_box',
-    'plan': 'assignment',
-    'idea': 'lightbulb',
-    'decision': 'gavel',
-    'automation': 'auto_mode',
-    'feature': 'rocket_launch',
-  };
-  return icons[type];
-}
 
 function formatDate(date: Date): string {
   // If date is invalid or epoch (our placeholder for missing dates), show nothing
@@ -479,7 +601,7 @@ export function renderCell(
   // Resolve field values via schema roles (generic for any schema)
   const title = getRecordTitle(item);
   const status = getRecordStatus(item);
-  const priority = getRecordPriority(item);
+  const priority = getRecordPriority(item) ?? (item.fields.priority as string | undefined);
   const progress = getFieldByRole(item, 'progress') as number | undefined;
   const labels = getFieldByRole(item, 'tags') as string[] | undefined;
   const module = item.system.documentPath;
@@ -487,8 +609,8 @@ export function renderCell(
   switch (col.id) {
     case 'type':
       return (
-        <span className={`type-icon flex items-center justify-center w-5 h-5 rounded`} style={{ color: getTypeColor(item.primaryType) }}>
-          <span className="material-symbols-outlined text-sm">{getTypeIcon(item.primaryType)}</span>
+        <span className={`type-icon flex items-center justify-center w-5 h-5 rounded`} style={{ color: getTypeColorFromRegistry(item.primaryType) }}>
+          <span className="material-symbols-outlined text-sm">{getTypeIconFromRegistry(item.primaryType)}</span>
         </span>
       );
 
@@ -548,13 +670,19 @@ export function renderCell(
         );
       }
       const statusColor = getStatusColor(status, item.primaryType);
+      const statusModel = globalRegistry.get(item.primaryType);
+      const statusFieldName = resolveRoleFieldName(item.primaryType, 'workflowStatus');
+      const statusField = statusModel?.fields.find(f => f.name === statusFieldName);
+      const statusOption = statusField?.options?.find((o: { value: string }) => o.value === status) as { value: string; label?: string; icon?: string } | undefined;
+      const statusLabel = statusOption?.label ?? status.split('-').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
       return (
         <span
-          className={`status-badge inline-block py-0.5 px-2 rounded-[10px] text-[11px] font-medium border ${isItemEditable(item) ? 'cursor-pointer hover:opacity-80' : ''}`}
+          className={`status-badge inline-flex items-center gap-0.5 py-0.5 px-2 rounded-[10px] text-[11px] font-medium border ${isItemEditable(item) ? 'cursor-pointer hover:opacity-80' : ''}`}
           style={{ backgroundColor: `${statusColor}20`, color: statusColor, borderColor: statusColor }}
           onClick={(e) => { if (isItemEditable(item)) { e.stopPropagation(); setEditingCell({ itemId: item.id, field: 'status' }); } }}
         >
-          {status.split('-').map((w: string) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')}
+          {statusOption?.icon && <span className="material-symbols-outlined" style={{ fontSize: '10px' }}>{statusOption.icon}</span>}
+          {statusLabel}
         </span>
       );
     }
@@ -732,6 +860,13 @@ export function TrackerTable({
     return getDefaultColumnConfig(activeTypeFilter === 'all' ? '' : activeTypeFilter);
   }, [externalColumnConfig, activeTypeFilter]);
 
+  const groupByField = effectiveColumnConfig.groupBy;
+  const isGrouped = groupByField != null && groupByField !== '' && activeTypeFilter !== 'all';
+
+  const collapseStorageKey = isGrouped
+    ? `nim.trackerGroupCollapsed.${activeTypeFilter}.${groupByField}`
+    : null;
+
   // Resolve all available columns for the current type
   const allColumns = useMemo(() => {
     return resolveColumnsForType(activeTypeFilter === 'all' ? '' : activeTypeFilter);
@@ -798,86 +933,42 @@ export function TrackerTable({
     return () => document.removeEventListener('mousedown', handler);
   }, [showFilterMenu]);
 
-  // Inline editing state
-  const [editingCell, setEditingCell] = useState<{ itemId: string; field: 'status' | 'priority' | 'title' } | null>(null);
-  const [editingTitle, setEditingTitle] = useState('');
-  const titleInputRef = useRef<HTMLInputElement>(null);
-
-  /** Whether an item's fields can be edited inline */
-  const isItemEditable = useCallback((item: TrackerRecord): boolean => {
-    // Native (by source or no module), frontmatter, import, and inline items are all editable
-    return item.source === 'native' || !item.system.documentPath || item.source === 'frontmatter' || item.source === 'import' || item.source === 'inline';
-  }, []);
-
-  // Multi-select state
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const lastClickedIndexRef = useRef<number>(-1);
-  const tableRef = useRef<HTMLDivElement>(null);
-
-  // Keyboard focus state (which row has keyboard focus, independent of selection)
-  const [focusedIndex, setFocusedIndex] = useState<number>(-1);
-
-  // Context menu state
-  const [contextAnchor, setContextAnchor] = useState<DOMRect | null>(null);
-
   // Reorder DnD state: index position where drop indicator should render
   const [dropIndex, setDropIndex] = useState<number | null>(null);
   const dragFromIndexRef = useRef<number>(-1);
+  const dragFromGroupKeyRef = useRef<string | null>(null);
 
-  // Floating context menu
-  const { refs: contextRefs, floatingStyles: contextFloatingStyles } = useFloating({
-    placement: 'right-start',
-    middleware: [offset(2), flip({ padding: 8 }), shift({ padding: 8 })],
-  });
-  useEffect(() => {
-    if (contextAnchor) {
-      contextRefs.setReference({ getBoundingClientRect: () => contextAnchor });
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    if (!collapseStorageKey) return {};
+    try {
+      const raw = window.localStorage.getItem(collapseStorageKey);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
     }
-  }, [contextAnchor, contextRefs]);
+  });
 
-  // Clear selection when items change significantly
   useEffect(() => {
-    setSelectedIds(new Set());
-    lastClickedIndexRef.current = -1;
-  }, [activeTypeFilter]);
+    if (!collapseStorageKey) return;
+    try {
+      window.localStorage.setItem(collapseStorageKey, JSON.stringify(collapsedGroups));
+    } catch {
+      // ignore
+    }
+  }, [collapseStorageKey, collapsedGroups]);
+
+  useEffect(() => {
+    if (!collapseStorageKey) return;
+    try {
+      const raw = window.localStorage.getItem(collapseStorageKey);
+      setCollapsedGroups(raw ? JSON.parse(raw) : {});
+    } catch {
+      setCollapsedGroups({});
+    }
+  }, [collapseStorageKey]);
 
   // Track sorted items in a ref so event handlers can access them
   const sortedItemsRef = useRef<TrackerRecord[]>([]);
-
-  // Focus title input when editing starts
-  useEffect(() => {
-    if (editingCell?.field === 'title' && titleInputRef.current) {
-      titleInputRef.current.focus();
-      titleInputRef.current.select();
-    }
-  }, [editingCell]);
-
-  const handleFieldUpdate = useCallback(async (item: TrackerRecord, field: string, value: string) => {
-    const electronAPI = (window as any).electronAPI;
-    if (!electronAPI?.documentService) return;
-
-    try {
-      if ((item.source === 'frontmatter' || item.source === 'import' || item.source === 'inline') && item.system.documentPath) {
-        if (electronAPI.documentService.updateTrackerItemInFile) {
-          await electronAPI.documentService.updateTrackerItemInFile({
-            itemId: item.id,
-            updates: { [field]: value },
-          });
-        }
-      } else if (!item.system.documentPath || item.source === 'native') {
-        const tracker = globalRegistry.get(item.primaryType);
-        const syncMode = tracker?.sync?.mode || 'local';
-        await electronAPI.documentService.updateTrackerItem({
-          itemId: item.id,
-          updates: { [field]: value },
-          syncMode,
-        });
-      }
-    } catch (err) {
-      console.error('[TrackerTable] Failed to update item:', err);
-    }
-    setEditingCell(null);
-  }, []);
 
   // Reset filters when tracker type changes (different types have different fields/statuses)
   useEffect(() => {
@@ -976,7 +1067,9 @@ export function TrackerTable({
       return true;
     });
 
-  const sortedItems = onItemReorder
+  // When grouped, always apply sort (enables tier computation within groups).
+  // When ungrouped, manual reorder order takes precedence — skip sort.
+  const sortedItems = onItemReorder && !isGrouped
     ? filteredItems
     : sortItems(filteredItems, currentSortBy, currentSortDirection);
   sortedItemsRef.current = sortedItems;
@@ -990,6 +1083,11 @@ export function TrackerTable({
     onArchiveItems,
     onSwitchToFilesMode,
   });
+
+  const trackerModel = activeTypeFilter !== 'all' ? globalRegistry.get(activeTypeFilter) : undefined;
+  const itemGroups = isGrouped
+    ? groupItems(sortedItems, groupByField!, trackerModel)
+    : [];
 
   // Local aliases so the existing JSX below stays readable.
   const {
@@ -1278,6 +1376,31 @@ export function TrackerTable({
         </div>
       )}
 
+      {/* Column headers */}
+      {items.length > 0 && (
+        <div className="flex items-center gap-3 px-3 py-1 border-b border-[var(--nim-border)] bg-[var(--nim-bg)] sticky top-0 z-[2]">
+          <span className="shrink-0 w-5" />
+          <button
+            className="tracker-table-cell title flex-1 min-w-0 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--nim-text-faint)] hover:text-[var(--nim-text-muted)] cursor-pointer bg-transparent border-none p-0 text-left"
+            onClick={() => handleColumnClick('title')}
+          >
+            Title {getSortIndicator('title')}
+          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {visibleColumnDefs.filter(col => col.id !== 'type' && col.id !== 'title').map(col => (
+              <button
+                key={col.id}
+                className={`tracker-table-cell ${col.id} flex items-center gap-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--nim-text-faint)] hover:text-[var(--nim-text-muted)] cursor-pointer bg-transparent border-none p-0`}
+                onClick={() => col.sortable ? handleColumnClick(col.id as SortColumn) : undefined}
+                style={col.sortable ? undefined : { cursor: 'default' }}
+              >
+                {col.label} {col.sortable && getSortIndicator(col.id as SortColumn)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* List */}
       <div
         ref={tableRef}
@@ -1300,8 +1423,8 @@ export function TrackerTable({
             ) : activeTypeFilter !== 'all' ? (
               (() => {
                 const typeInfo = getTypeDescription(activeTypeFilter as TrackerItemType);
-                const typeColor = getTypeColor(activeTypeFilter as TrackerItemType);
-                const typeIcon = getTypeIcon(activeTypeFilter as TrackerItemType);
+                const typeColor = getTypeColorFromRegistry(activeTypeFilter as string);
+                const typeIcon = getTypeIconFromRegistry(activeTypeFilter as string);
                 return (
                   <div className="tracker-table-empty flex items-center gap-4 py-4 px-6">
                     <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0" style={{ backgroundColor: `${typeColor}12` }}>
@@ -1341,133 +1464,200 @@ export function TrackerTable({
           </div>
         ) : (
           <>
-          {dropIndex === 0 && onItemReorder && (
-            <div className="h-0.5 bg-[var(--nim-primary)] mx-3 pointer-events-none" />
-          )}
-          {sortedItems.map((item, index) => {
-            const title = getRecordTitle(item);
-            const status = getRecordStatus(item);
-            const priority = getRecordPriority(item);
-            const statusColor = getStatusColor(status, item.primaryType);
-            const lastIndexed = item.system.lastIndexed ? new Date(item.system.lastIndexed) : new Date(0);
-            const editable = isItemEditable(item);
+          {(() => {
+            const renderRow = (item: TrackerRecord, index: number, rowGroupKey: string | null) => {
+              const title = getRecordTitle(item);
 
-            const handleDragStart = (e: React.DragEvent) => {
-              if (onItemReorder) {
-                dragFromIndexRef.current = index;
-                e.dataTransfer.setData(TRACKER_ITEM_REORDER_MIME, JSON.stringify({ index }));
-                e.dataTransfer.effectAllowed = 'move';
-              }
-              if (onRowDragStart) {
-                onRowDragStart(e, item);
-              }
-            };
-
-            const handleDragOver = (e: React.DragEvent) => {
-              if (!onItemReorder) return;
-              if (!e.dataTransfer.types.includes(TRACKER_ITEM_REORDER_MIME)) return;
-              e.preventDefault();
-              e.dataTransfer.dropEffect = 'move';
-              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              const midY = rect.top + rect.height / 2;
-              const newDropIndex = e.clientY < midY ? index : index + 1;
-              setDropIndex(newDropIndex);
-            };
-
-            const handleDrop = (e: React.DragEvent) => {
-              if (!onItemReorder) return;
-              if (!e.dataTransfer.types.includes(TRACKER_ITEM_REORDER_MIME)) return;
-              e.preventDefault();
-              const raw = e.dataTransfer.getData(TRACKER_ITEM_REORDER_MIME);
-              if (!raw) return;
-              try {
-                const { index: fromIndex } = JSON.parse(raw) as { index: number };
-                const toIndex = dropIndex ?? index;
-                setDropIndex(null);
-                dragFromIndexRef.current = -1;
-                if (fromIndex !== toIndex) {
-                  onItemReorder(fromIndex, toIndex);
+              const handleDragStart = (e: React.DragEvent) => {
+                if (onItemReorder) {
+                  dragFromIndexRef.current = index;
+                  dragFromGroupKeyRef.current = rowGroupKey;
+                  e.dataTransfer.setData(TRACKER_ITEM_REORDER_MIME, JSON.stringify({ index }));
+                  e.dataTransfer.effectAllowed = 'move';
                 }
-              } catch {
-                setDropIndex(null);
-              }
+                if (onRowDragStart) {
+                  onRowDragStart(e, item);
+                }
+              };
+
+              const handleDragOver = (e: React.DragEvent) => {
+                if (!onItemReorder) return;
+                if (!e.dataTransfer.types.includes(TRACKER_ITEM_REORDER_MIME)) return;
+                if (isGrouped && dragFromGroupKeyRef.current !== rowGroupKey) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                const midY = rect.top + rect.height / 2;
+                const newDropIndex = e.clientY < midY ? index : index + 1;
+                setDropIndex(newDropIndex);
+              };
+
+              const handleDrop = (e: React.DragEvent) => {
+                if (!onItemReorder) return;
+                if (!e.dataTransfer.types.includes(TRACKER_ITEM_REORDER_MIME)) return;
+                if (isGrouped && dragFromGroupKeyRef.current !== rowGroupKey) return;
+                e.preventDefault();
+                const raw = e.dataTransfer.getData(TRACKER_ITEM_REORDER_MIME);
+                if (!raw) return;
+                try {
+                  const { index: fromIndex } = JSON.parse(raw) as { index: number };
+                  const toIndex = dropIndex ?? index;
+                  setDropIndex(null);
+                  dragFromIndexRef.current = -1;
+                  dragFromGroupKeyRef.current = null;
+                  if (fromIndex !== toIndex) {
+                    onItemReorder(fromIndex, toIndex);
+                  }
+                } catch {
+                  setDropIndex(null);
+                }
+              };
+
+              return (
+                <React.Fragment key={item.id || index}>
+                <div
+                  draggable={!!(onRowDragStart || onItemReorder)}
+                  className={`tracker-table-row flex gap-3 px-3 py-[7px] border-b transition-colors duration-100 select-none ${
+                    selectedItemId && item.id === selectedItemId
+                      ? 'items-start bg-[rgba(var(--nim-primary-rgb,96,165,250),0.08)] border-[var(--nim-primary)] border-l-2 pl-[10px]'
+                      : 'items-center border-[var(--nim-border)] hover:bg-[var(--nim-bg-secondary)]'
+                  } ${
+                    onItemReorder ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                  } ${
+                    selectedIds.has(item.id) ? 'bg-[var(--nim-bg-secondary)]' : ''
+                  } ${
+                    focusedIndex === index ? 'outline outline-1 outline-[var(--nim-primary)] -outline-offset-1' : ''
+                  }`}
+                  data-testid="tracker-table-row"
+                  data-item-id={item.id}
+                  data-item-title={item.fields.title as string}
+                  onClick={(e) => handleRowClick(item, index, e)}
+                  onDoubleClick={() => { if (item.system.documentPath) openItemInEditor(item); }}
+                  onContextMenu={(e) => handleContextMenu(e, item, index)}
+                  onDragStart={handleDragStart}
+                  onDragOver={handleDragOver}
+                  onDrop={handleDrop}
+                >
+                  <span className="shrink-0 w-5 flex items-center justify-center" style={{ color: getTypeColorFromRegistry(item.primaryType), opacity: 0.7 }}>
+                    <span className="material-symbols-outlined" style={{ fontSize: '16px', fontVariationSettings: "'wght' 300" }}>{getTypeIconFromRegistry(item.primaryType)}</span>
+                  </span>
+
+                  <div className="tracker-table-cell title flex-1 min-w-0">
+                    {editingCell?.itemId === item.id && editingCell?.field === 'title' ? (
+                      <input
+                        ref={titleInputRef}
+                        type="text"
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onBlur={() => {
+                          if (editingTitle.trim() && editingTitle !== (item.fields.title as string)) handleFieldUpdate(item, 'title', editingTitle.trim());
+                          else setEditingCell(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') { if (editingTitle.trim() && editingTitle !== title) handleFieldUpdate(item, 'title', editingTitle.trim()); else setEditingCell(null); }
+                          else if (e.key === 'Escape') setEditingCell(null);
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                        className="w-full bg-[var(--nim-bg-secondary)] border border-[var(--nim-primary)] rounded px-1 py-0.5 text-[13px] text-[var(--nim-text)] font-medium outline-none"
+                      />
+                    ) : (
+                      <div className="flex items-baseline gap-2 min-w-0">
+                        {item.issueKey && (
+                          <span className="shrink-0 text-[10px] font-mono font-medium uppercase tracking-[0.08em] text-[var(--nim-text-faint)]">{item.issueKey}</span>
+                        )}
+                        <span className={`text-[13px] font-medium text-[var(--nim-text)] ${selectedItemId && item.id === selectedItemId ? 'whitespace-normal break-words' : 'truncate'}`}>{title}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {visibleColumnDefs.filter(col => col.id !== 'type' && col.id !== 'title').map(col => {
+                      const value = getCellValue(item, col.id);
+                      return (
+                        <div key={col.id} className={`tracker-table-cell ${col.id}`}>
+                          {renderCell(col, item, value, editingCell, isItemEditable, setEditingCell, editingTitle, setEditingTitle, titleInputRef, handleFieldUpdate)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+                {dropIndex === index + 1 && onItemReorder && (
+                  <div className="h-0.5 bg-[var(--nim-primary)] mx-3 pointer-events-none" />
+                )}
+                </React.Fragment>
+              );
             };
+
+            if (!isGrouped) {
+              return (
+                <>
+                  {dropIndex === 0 && onItemReorder && (
+                    <div className="h-0.5 bg-[var(--nim-primary)] mx-3 pointer-events-none" />
+                  )}
+                  {sortedItems.map((item, index) => renderRow(item, index, null))}
+                </>
+              );
+            }
 
             return (
-              <React.Fragment key={item.id || index}>
-              <div
-                draggable={!!(onRowDragStart || onItemReorder)}
-                className={`tracker-table-row flex items-center gap-3 px-3 py-[7px] border-b border-[var(--nim-border)] transition-colors duration-100 hover:bg-[var(--nim-bg-secondary)] select-none ${
-                  onItemReorder ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
-                } ${
-                  selectedIds.has(item.id) ? 'bg-[var(--nim-bg-secondary)]' : ''
-                } ${
-                  selectedItemId && item.id === selectedItemId ? 'bg-[var(--nim-bg-secondary)]' : ''
-                } ${
-                  focusedIndex === index ? 'outline outline-1 outline-[var(--nim-primary)] -outline-offset-1' : ''
-                }`}
-                data-testid="tracker-table-row"
-                data-item-id={item.id}
-                data-item-title={item.fields.title as string}
-                onClick={(e) => handleRowClick(item, index, e)}
-                onDoubleClick={() => { if (item.system.documentPath) openItemInEditor(item); }}
-                onContextMenu={(e) => handleContextMenu(e, item, index)}
-                onDragStart={handleDragStart}
-                onDragOver={handleDragOver}
-                onDrop={handleDrop}
-              >
-                {/* Type icon - fixed width for alignment */}
-                <span className="shrink-0 w-5 flex items-center justify-center" style={{ color: getTypeColor(item.primaryType), opacity: 0.7 }}>
-                  <span className="material-symbols-outlined" style={{ fontSize: '16px', fontVariationSettings: "'wght' 300" }}>{getTypeIcon(item.primaryType)}</span>
-                </span>
+              <>
+                {itemGroups.map((group) => {
+                  const isCollapsed = collapsedGroups[group.key] === true;
 
-                {/* Title (takes remaining space) */}
-                <div className="tracker-table-cell title flex-1 min-w-0">
-                  {editingCell?.itemId === item.id && editingCell?.field === 'title' ? (
-                    <input
-                      ref={titleInputRef}
-                      type="text"
-                      value={editingTitle}
-                      onChange={(e) => setEditingTitle(e.target.value)}
-                      onBlur={() => {
-                        if (editingTitle.trim() && editingTitle !== (item.fields.title as string)) handleFieldUpdate(item, 'title', editingTitle.trim());
-                        else setEditingCell(null);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') { if (editingTitle.trim() && editingTitle !== title) handleFieldUpdate(item, 'title', editingTitle.trim()); else setEditingCell(null); }
-                        else if (e.key === 'Escape') setEditingCell(null);
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                      className="w-full bg-[var(--nim-bg-secondary)] border border-[var(--nim-primary)] rounded px-1 py-0.5 text-[13px] text-[var(--nim-text)] font-medium outline-none"
-                    />
-                  ) : (
-                    <div className="flex items-baseline gap-2 min-w-0">
-                      {item.issueKey && (
-                        <span className="shrink-0 text-[10px] font-mono font-medium uppercase tracking-[0.08em] text-[var(--nim-text-faint)]">{item.issueKey}</span>
-                      )}
-                      <span className="text-[13px] font-medium text-[var(--nim-text)] truncate">{title}</span>
-                    </div>
-                  )}
-                </div>
+                  // Compute tiers within this group based on the active sort column.
+                  // Skip tier dividers when sorting by the default 'lastIndexed' column —
+                  // that's the "natural order" state and adding dividers would be noisy.
+                  const tiers = isGrouped && currentSortBy !== 'lastIndexed'
+                    ? computeTiers(group.items, currentSortBy, trackerModel)
+                    : [{ key: 'all', label: '', items: group.items, startIndexInGroup: 0 }];
 
-                {/* Right-side metadata: render visible columns (except type/title which are already shown) */}
-                <div className="flex items-center gap-2 shrink-0">
-                  {visibleColumnDefs.filter(col => col.id !== 'type' && col.id !== 'title').map(col => {
-                    const value = getCellValue(item, col.id);
-                    return (
-                      <div key={col.id} className={`tracker-table-cell ${col.id}`}>
-                        {renderCell(col, item, value, editingCell, isItemEditable, setEditingCell, editingTitle, setEditingTitle, titleInputRef, handleFieldUpdate)}
+                  return (
+                    <React.Fragment key={group.key}>
+                      <div
+                        className="flex items-center gap-2 px-3 py-1.5 bg-[var(--nim-bg-secondary)] border-b border-[var(--nim-border)] cursor-pointer hover:bg-[var(--nim-bg-tertiary)] sticky top-0 z-[1]"
+                        onClick={() => setCollapsedGroups((prev) => ({ ...prev, [group.key]: !isCollapsed }))}
+                      >
+                        <span className="material-symbols-outlined text-[14px] text-[var(--nim-text-muted)]">
+                          {isCollapsed ? 'chevron_right' : 'expand_more'}
+                        </span>
+                        <span className="text-[12px] font-semibold text-[var(--nim-text)]">{group.label}</span>
+                        <span className="text-[10px] font-medium text-[var(--nim-text-faint)] px-1.5 py-0.5 rounded bg-[var(--nim-bg-tertiary)]">
+                          {group.items.length}
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
-              {dropIndex === index + 1 && onItemReorder && (
-                <div className="h-0.5 bg-[var(--nim-primary)] mx-3 pointer-events-none" />
-              )}
-              </React.Fragment>
+                      {!isCollapsed && (
+                        tiers.length > 1 ? (
+                          tiers.map((tier) => (
+                            <React.Fragment key={tier.key}>
+                              {/* Tier divider — only shown when multiple tiers exist */}
+                              <div className="flex items-center gap-1.5 px-4 py-0.5 text-[10px] font-medium text-[var(--nim-text-faint)] uppercase tracking-wider">
+                                <div className="flex-1 h-px bg-[var(--nim-border)]" />
+                                <span>{tier.label}</span>
+                                <span className="text-[9px] opacity-60">{tier.items.length}</span>
+                                <div className="flex-1 h-px bg-[var(--nim-border)]" />
+                              </div>
+                              {tier.items.map((item, indexInTier) => {
+                                const flatIndex = group.startIndex + tier.startIndexInGroup + indexInTier;
+                                // Include the tier key so drag-reorder is constrained to
+                                // the same group AND same tier (preserving the sort invariant).
+                                const tierGroupKey = `${group.key}::${tier.key}`;
+                                return renderRow(item, flatIndex, tierGroupKey);
+                              })}
+                            </React.Fragment>
+                          ))
+                        ) : (
+                          group.items.map((item, indexInGroup) => {
+                            const flatIndex = group.startIndex + indexInGroup;
+                            return renderRow(item, flatIndex, group.key);
+                          })
+                        )
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
           </>
         )}
       </div>
