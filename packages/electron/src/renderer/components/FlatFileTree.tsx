@@ -433,8 +433,10 @@ export function FlatFileTree({
         message: `Could not delete ${filePath.split(/[/\\]/).pop() || filePath}.`,
         details: result.error || 'The OS did not provide a reason. Check that the file still exists and that the trash folder is writable.',
       });
+    } else {
+      onRefreshFileTree?.();
     }
-  }, []);
+  }, [onRefreshFileTree]);
 
   const handleDeleteMultiple = useCallback(async (filePaths: string[]) => {
     const failures: Array<{ path: string; error?: string }> = [];
@@ -446,6 +448,7 @@ export function FlatFileTree({
       }
     }
     setSelectedPaths(new Set());
+    onRefreshFileTree?.();
     if (failures.length > 0) {
       // Same silent-failure concern as handleDelete, but rolled up into a
       // single summary dialog rather than one per failed file. See #195.
@@ -458,7 +461,7 @@ export function FlatFileTree({
         details: failureSummary,
       });
     }
-  }, [setSelectedPaths]);
+  }, [setSelectedPaths, onRefreshFileTree]);
 
   // == Drag and drop ==
   const handleDragStart = useCallback((e: React.DragEvent, node: FlatTreeNode) => {
