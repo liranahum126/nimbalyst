@@ -48,15 +48,19 @@ interface ItemGroup {
   startIndex: number;
 }
 
+function normalizeGroupKey(raw: string): string {
+  return raw.toLowerCase().trim().replace(/\s+/g, '-');
+}
+
 function getItemGroupKey(item: TrackerRecord, groupBy: string): string {
   const raw = getRecordField(item, groupBy);
   if (Array.isArray(raw)) {
-    return raw.length === 0 ? NO_VALUE_KEY : raw.map((v) => String(v).toLowerCase().trim()).join(', ');
+    return raw.length === 0 ? NO_VALUE_KEY : raw.map((v) => normalizeGroupKey(String(v))).join(', ');
   }
   if (raw == null || raw === '') {
     return NO_VALUE_KEY;
   }
-  return String(raw).toLowerCase().trim();
+  return normalizeGroupKey(String(raw));
 }
 
 function groupItems(
@@ -1041,8 +1045,8 @@ export function TrackerTable({
         return false;
       }
 
-      // Apply status filter
-      if (statusFilter !== 'all' && getRecordStatus(item) !== statusFilter) {
+      // Apply status filter (normalize both sides to handle legacy values like "todo" vs "to-do")
+      if (statusFilter !== 'all' && normalizeGroupKey(getRecordStatus(item) ?? '') !== normalizeGroupKey(statusFilter)) {
         return false;
       }
 

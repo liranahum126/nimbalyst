@@ -233,10 +233,14 @@ function parseOptions(raw: string): Array<{ value: string; label: string }> {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
-    .map((label) => ({
-      value: label.toLowerCase().replace(/\s+/g, '-'),
-      label,
-    }));
+    .map((label) => {
+      let value = label.toLowerCase().replace(/\s+/g, '-');
+      // Normalize common aliases so they match BUILTIN_STATUS_COLORS keys
+      if (value === 'todo') value = 'to-do';
+      if (value === 'inprogress') value = 'in-progress';
+      if (value === 'inreview') value = 'in-review';
+      return { value, label };
+    });
 }
 
 function buildFieldDefinition(row: FieldRow): FieldDefinition {

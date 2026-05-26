@@ -540,7 +540,7 @@ export const TrackerMainView: React.FC<TrackerMainViewProps> = ({
 
       const statusFieldName = tracker?.roles?.workflowStatus ?? 'status';
       const statusField = tracker?.fields.find(f => f.name === statusFieldName);
-      const defaultStatus = (statusField?.default as string) || 'to-do';
+      const defaultStatus = (statusField?.default as string) || statusField?.options?.[0]?.value || 'to-do';
       const syncMode = tracker?.sync?.mode || 'local';
 
       const result = await window.electronAPI.documentService.createTrackerItem({
