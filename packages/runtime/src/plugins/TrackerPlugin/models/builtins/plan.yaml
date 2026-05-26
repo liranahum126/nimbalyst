@@ -58,15 +58,19 @@ fields:
       - value: low
         label: Low
         icon: arrow_downward
+        color: "#6b7280"
       - value: medium
         label: Medium
         icon: remove
+        color: "#f59e0b"
       - value: high
         label: High
         icon: arrow_upward
+        color: "#ef4444"
       - value: critical
         label: Critical
         icon: priority_high
+        color: "#dc2626"
 
   - name: progress
     type: number

@@ -22,24 +22,31 @@ fields:
       - value: to-do
         label: To Do
         icon: circle
+        color: "#6b7280"
       - value: in-progress
         label: In Progress
         icon: motion_photos_on
+        color: "#eab308"
       - value: done
         label: Done
         icon: check_circle
+        color: "#22c55e"
 
   - name: priority
     type: select
     options:
       - value: low
         label: Low
+        color: "#6b7280"
       - value: medium
         label: Medium
+        color: "#f59e0b"
       - value: high
         label: High
+        color: "#ef4444"
       - value: critical
         label: Critical
+        color: "#dc2626"
 
   - name: owner
     type: string

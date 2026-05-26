@@ -149,6 +149,35 @@ export function resolveColumnsForType(type: string): TrackerColumnDef[] {
     });
   }
 
+  // Ensure role-mapped columns are always present even if not in model.fields.
+  // This guarantees group-by and display options always show status/priority.
+  const coveredIds = new Set(columns.map(c => c.id));
+  const ROLE_COLUMN_DEFAULTS: Partial<Record<TrackerSchemaRole, Omit<TrackerColumnDef, 'id' | 'label'>>> = {
+    workflowStatus: { width: 120, sortable: true, render: 'badge', defaultVisible: true, builtin: true, role: 'workflowStatus' },
+    priority: { width: 100, sortable: true, render: 'badge', defaultVisible: true, builtin: true, role: 'priority' },
+    assignee: { width: 120, sortable: true, render: 'avatar', defaultVisible: true, builtin: true, role: 'assignee' },
+    tags: { width: 120, sortable: false, render: 'tags', defaultVisible: false, builtin: true, role: 'tags' },
+    progress: { width: 60, sortable: true, render: 'progress', defaultVisible: false, builtin: true, role: 'progress' },
+  };
+  const ROLE_LABEL_DEFAULTS: Partial<Record<TrackerSchemaRole, string>> = {
+    workflowStatus: 'Status',
+    priority: 'Priority',
+    assignee: 'Assignee',
+    tags: 'Tags',
+    progress: 'Progress',
+  };
+  if (model.roles) {
+    for (const [role, fieldName] of Object.entries(model.roles)) {
+      if (!fieldName || coveredIds.has(fieldName)) continue;
+      const defaults = ROLE_COLUMN_DEFAULTS[role as TrackerSchemaRole];
+      if (!defaults) continue;
+      const label = ROLE_LABEL_DEFAULTS[role as TrackerSchemaRole]
+        ?? fieldName.replace(/([A-Z])/g, ' $1').replace(/^./, s => s.toUpperCase()).trim();
+      columns.push({ id: fieldName, label, ...defaults });
+      coveredIds.add(fieldName);
+    }
+  }
+
   // Add 'created' column (always available but not visible by default)
   columns.push({ id: 'created', label: 'Created', width: 100, sortable: true, render: 'date', defaultVisible: false, builtin: true });
 
@@ -200,16 +229,7 @@ export const DEFAULT_VISIBLE_COLUMNS = ['type', 'title', 'status', 'priority', '
 // Color and formatting helpers
 // ============================================================================
 
-export const BUILTIN_STATUS_COLORS: Record<string, string> = {
-  'to-do': '#6b7280',
-  'in-progress': '#eab308',
-  'in-review': '#8b5cf6',
-  'done': '#22c55e',
-  'blocked': '#ef4444',
-};
-
 export function getStatusColor(status: string, trackerType?: string): string {
-  if (BUILTIN_STATUS_COLORS[status]) return BUILTIN_STATUS_COLORS[status];
   if (trackerType) {
     const model = globalRegistry.get(trackerType);
     if (model) {
@@ -224,10 +244,20 @@ export function getStatusColor(status: string, trackerType?: string): string {
   return '#6b7280';
 }
 
-export function getPriorityColor(priority: string | undefined): string {
+export function getPriorityColor(priority: string | undefined, trackerType?: string): string {
   if (!priority) return '#6b7280';
-  const colors: Record<string, string> = { critical: '#dc2626', high: '#ef4444', medium: '#f59e0b', low: '#6b7280' };
-  return colors[priority] || '#6b7280';
+  if (trackerType) {
+    const model = globalRegistry.get(trackerType);
+    if (model) {
+      const priorityFieldName = resolveRoleFieldName(trackerType, 'priority');
+      const priorityField = model.fields.find(f => f.name === priorityFieldName);
+      if (priorityField?.options) {
+        const option = priorityField.options.find(o => o.value === priority);
+        if (option?.color) return option.color;
+      }
+    }
+  }
+  return '#6b7280';
 }
 
 export function getTypeColor(type: string): string {

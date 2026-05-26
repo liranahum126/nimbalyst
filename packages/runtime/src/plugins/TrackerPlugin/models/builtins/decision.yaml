@@ -22,15 +22,19 @@ fields:
       - value: to-do
         label: To Decide
         icon: help
+        color: "#6b7280"
       - value: in-progress
         label: Evaluating
         icon: psychology
+        color: "#eab308"
       - value: decided
         label: Decided
         icon: check_circle
+        color: "#22c55e"
       - value: implemented
         label: Implemented
         icon: done_all
+        color: "#8b5cf6"
 
   - name: chosen
     type: string

@@ -4,7 +4,8 @@ import { MaterialSymbol } from '@nimbalyst/runtime';
 import type { TrackerRecord } from '@nimbalyst/runtime/core/TrackerRecord';
 import type { TrackerItemType } from '@nimbalyst/runtime/plugins/TrackerPlugin';
 import { globalRegistry, getRoleField } from '@nimbalyst/runtime/plugins/TrackerPlugin/models';
-import { getRecordTitle, getRecordStatus, getRecordPriority, getRecordSortOrder, getStatusOptions, getFieldByRole } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerRecordAccessors';
+import { getRecordTitle, getRecordStatus, getRecordPriority, getRecordSortOrder, getStatusOptions, getPriorityOptions, getFieldByRole } from '@nimbalyst/runtime/plugins/TrackerPlugin/trackerRecordAccessors';
+import { getStatusColor, getPriorityColor } from '@nimbalyst/runtime/plugins/TrackerPlugin/components/trackerColumns';
 import { generateKeyBetween } from '@nimbalyst/runtime/utils/fractionalIndex';
 import { UserAvatar } from '@nimbalyst/runtime/plugins/TrackerPlugin/components/UserAvatar';
 import { setDragPayload } from './trackerItemDnd';
@@ -82,31 +83,15 @@ interface KanbanBoardProps {
   onCopyDeepLink?: (itemId: string) => void;
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  'to-do': '#6b7280',
-  'in-progress': '#eab308',
-  'in-review': '#8b5cf6',
-  'done': '#22c55e',
-  'blocked': '#ef4444',
-  "won't-fix": '#6b7280',
-  'wont-fix': '#6b7280',
-};
-
-const PRIORITY_COLORS: Record<string, string> = {
-  critical: '#ef4444',
-  high: '#f97316',
-  medium: '#eab308',
-  low: '#6b7280',
-};
-
-const TYPE_COLORS: Record<string, string> = {
-  bug: '#dc2626',
-  task: '#2563eb',
-  plan: '#7c3aed',
-  idea: '#ca8a04',
-  decision: '#8b5cf6',
-  feature: '#10b981',
-};
+function getTypeColor(type: string): string {
+  const model = globalRegistry.get(type);
+  if (model?.color) return model.color;
+  const fallbacks: Record<string, string> = {
+    bug: '#dc2626', task: '#2563eb', plan: '#7c3aed', idea: '#ca8a04',
+    decision: '#8b5cf6', feature: '#10b981',
+  };
+  return fallbacks[type] || '#6b7280';
+}
 
 /**
  * Get status columns for the kanban board.
@@ -632,7 +617,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
     <div className="flex-1 flex gap-3 p-3 overflow-x-auto overflow-y-hidden min-h-0">
       {columns.map((col) => {
         const colItems = itemsByStatus[col.value] || [];
-        const color = STATUS_COLORS[col.value] || '#6b7280';
+        const color = getStatusColor(col.value, filterType !== 'all' ? filterType : undefined);
 
         return (
           <div
@@ -685,7 +670,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                     {/* Priority dot */}
                     <span
                       className="w-2 h-2 rounded-full mt-1.5 shrink-0"
-                      style={{ backgroundColor: PRIORITY_COLORS[getRecordPriority(item) || 'medium'] || '#6b7280' }}
+                      style={{ backgroundColor: getPriorityColor(getRecordPriority(item) || undefined, item.primaryType) }}
                     />
                     <div className="flex-1 min-w-0">
                       {item.issueKey && (
@@ -701,8 +686,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                         <span
                           className="text-[10px] font-medium px-1.5 py-0.5 rounded"
                           style={{
-                            color: TYPE_COLORS[item.primaryType] || '#6b7280',
-                            backgroundColor: `${TYPE_COLORS[item.primaryType] || '#6b7280'}20`,
+                            color: getTypeColor(item.primaryType),
+                            backgroundColor: `${getTypeColor(item.primaryType)}20`,
                           }}
                         >
                           {item.primaryType}
@@ -715,9 +700,9 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                               key={tag}
                               className="text-[9px] font-medium px-1 py-0.5 rounded"
                               style={{
-                                color: TYPE_COLORS[tag] || '#6b7280',
-                                backgroundColor: `${TYPE_COLORS[tag] || '#6b7280'}12`,
-                                border: `1px solid ${TYPE_COLORS[tag] || '#6b7280'}30`,
+                                color: getTypeColor(tag),
+                                backgroundColor: `${getTypeColor(tag)}12`,
+                                border: `1px solid ${getTypeColor(tag)}30`,
                               }}
                             >
                               {tag}
@@ -728,8 +713,8 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
                           <span
                             className="text-[10px] font-medium px-1.5 py-0.5 rounded"
                             style={{
-                              color: PRIORITY_COLORS[p] || '#6b7280',
-                              backgroundColor: `${PRIORITY_COLORS[p] || '#6b7280'}20`,
+                              color: getPriorityColor(p, item.primaryType),
+                              backgroundColor: `${getPriorityColor(p, item.primaryType)}20`,
                             }}
                           >
                             {p}
@@ -785,7 +770,7 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
               >
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: STATUS_COLORS[col.value] || '#6b7280' }}
+                  style={{ backgroundColor: getStatusColor(col.value, filterType !== 'all' ? filterType : undefined) }}
                 />
                 {col.label}
               </button>
@@ -794,19 +779,28 @@ export const KanbanBoard: React.FC<KanbanBoardProps> = ({
 
           {/* Set Priority */}
           <KanbanContextSubmenu label="Set Priority" icon="flag">
-            {(['critical', 'high', 'medium', 'low'] as const).map(p => (
-              <button
-                key={p}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-nim hover:bg-nim-tertiary cursor-pointer"
-                onClick={() => handleBulkPriorityUpdate(p)}
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: PRIORITY_COLORS[p] || '#6b7280' }}
-                />
-                {p.charAt(0).toUpperCase() + p.slice(1)}
-              </button>
-            ))}
+            {(() => {
+              const rawOptions = filterType !== 'all' ? getPriorityOptions(filterType) : [];
+              const opts = rawOptions.length > 0 ? rawOptions : [
+                { value: 'critical', label: 'Critical' },
+                { value: 'high', label: 'High' },
+                { value: 'medium', label: 'Medium' },
+                { value: 'low', label: 'Low' },
+              ];
+              return opts.map(opt => (
+                <button
+                  key={opt.value}
+                  className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-nim hover:bg-nim-tertiary cursor-pointer"
+                  onClick={() => handleBulkPriorityUpdate(opt.value)}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: getPriorityColor(opt.value, filterType !== 'all' ? filterType : undefined) }}
+                  />
+                  {opt.label}
+                </button>
+              ));
+            })()}
           </KanbanContextSubmenu>
 
           <div className="border-b border-nim my-1" />

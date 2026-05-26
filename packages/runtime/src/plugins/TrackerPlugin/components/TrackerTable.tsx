@@ -366,46 +366,18 @@ const MultiSelectFilter: React.FC<{
   );
 };
 
-const BUILTIN_STATUS_COLORS: Record<string, string> = {
-  'to-do': '#6b7280',
-  'in-progress': '#eab308',
-  'in-review': '#8b5cf6',
-  'done': '#22c55e',
-  'blocked': '#ef4444',
-};
-
 function getStatusColor(status: string, trackerType?: string): string {
-  // Check built-in statuses first
-  if (BUILTIN_STATUS_COLORS[status]) {
-    return BUILTIN_STATUS_COLORS[status];
-  }
-
-  // Look up color from the tracker model's status field options
   if (trackerType) {
     const model = globalRegistry.get(trackerType);
     if (model) {
       const statusField = model.fields.find(f => f.name === resolveRoleFieldName(model.type, 'workflowStatus'));
       if (statusField?.options) {
         const option = statusField.options.find(o => o.value === status);
-        if (option?.color) {
-          return option.color;
-        }
+        if (option?.color) return option.color;
       }
     }
   }
-
   return '#6b7280';
-}
-
-function getPriorityColor(priority: string | undefined): string {
-  if (!priority) return '#6b7280';
-  const priorityColors: Record<string, string> = {
-    'critical': '#dc2626',
-    'high': '#ef4444',
-    'medium': '#f59e0b',
-    'low': '#6b7280',
-  };
-  return priorityColors[priority] || '#6b7280';
 }
 
 
@@ -689,6 +661,15 @@ export function renderCell(
 
     case 'priority': {
       if (isItemEditable(item) && editingCell?.itemId === item.id && editingCell?.field === 'priority') {
+        const tracker = globalRegistry.get(item.primaryType);
+        const priorityFieldName = resolveRoleFieldName(item.primaryType, 'priority');
+        const priorityField = tracker?.fields.find(fld => fld.name === priorityFieldName);
+        const priorityOptions = priorityField?.options ?? [
+          { value: 'low', label: 'Low' },
+          { value: 'medium', label: 'Medium' },
+          { value: 'high', label: 'High' },
+          { value: 'critical', label: 'Critical' },
+        ];
         return (
           <select
             autoFocus
@@ -698,8 +679,8 @@ export function renderCell(
             onClick={(e) => e.stopPropagation()}
             className="bg-[var(--nim-bg-secondary)] border border-[var(--nim-primary)] rounded text-xs text-[var(--nim-text)] px-1 py-0.5 outline-none"
           >
-            {['low', 'medium', 'high', 'critical'].map(p => (
-              <option key={p} value={p}>{p.charAt(0).toUpperCase() + p.slice(1)}</option>
+            {priorityOptions.map(opt => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
         );
@@ -707,7 +688,7 @@ export function renderCell(
       return (
         <span
           className={`priority-badge font-semibold text-xs ${isItemEditable(item) ? 'cursor-pointer hover:opacity-80' : ''}`}
-          style={{ color: getPriorityColor(priority || 'medium') }}
+          style={{ color: getPriorityColorFromRegistry(priority || 'medium', item.primaryType) }}
           onClick={(e) => { if (isItemEditable(item)) { e.stopPropagation(); setEditingCell({ itemId: item.id, field: 'priority' }); } }}
         >
           {(priority || 'medium').charAt(0).toUpperCase() + (priority || 'medium').slice(1)}
@@ -1711,19 +1692,34 @@ export function TrackerTable({
 
           {/* Priority submenu */}
           <ContextSubmenu label="Set Priority" icon="flag">
-            {['critical', 'high', 'medium', 'low'].map(p => (
-              <button
-                key={p}
-                className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
-                onClick={() => handleBulkPriorityUpdate(p)}
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: getPriorityColor(p as string) }}
-                />
-                {p.charAt(0).toUpperCase() + p.slice(1)}
-              </button>
-            ))}
+            {(() => {
+              const tracker = activeTypeFilter !== 'all' ? globalRegistry.get(activeTypeFilter) : null;
+              const priorityFieldName = activeTypeFilter !== 'all' ? resolveRoleFieldName(activeTypeFilter, 'priority') : 'priority';
+              const priorityField = tracker?.fields.find(f => f.name === priorityFieldName);
+              const rawOptions: Array<string | { value: string; label: string }> = priorityField?.options || [
+                { value: 'critical', label: 'Critical' },
+                { value: 'high', label: 'High' },
+                { value: 'medium', label: 'Medium' },
+                { value: 'low', label: 'Low' },
+              ];
+              return rawOptions.map(opt => {
+                const val = typeof opt === 'string' ? opt : opt.value;
+                const label = typeof opt === 'string' ? opt.charAt(0).toUpperCase() + opt.slice(1) : opt.label;
+                return (
+                  <button
+                    key={val}
+                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[var(--nim-text)] hover:bg-[var(--nim-bg-hover)] cursor-pointer"
+                    onClick={() => handleBulkPriorityUpdate(val)}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: getPriorityColorFromRegistry(val, activeTypeFilter !== 'all' ? activeTypeFilter : undefined) }}
+                    />
+                    {label}
+                  </button>
+                );
+              });
+            })()}
           </ContextSubmenu>
 
           <div className="border-b border-[var(--nim-border)] my-1" />
